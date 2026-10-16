@@ -41,11 +41,15 @@ import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
+import org.projectnessie.cel.common.types.UnknownT;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.interpreter.ActivationFunction;
 import org.projectnessie.cel.interpreter.functions.Overload;
 import org.projectnessie.cel.toolstests.Dummy;
 
+@SuppressWarnings("deprecation")
 class ScriptHostTest {
   private static final String AUTHORIZATION_EXPRESSION =
       "resource.service == \"storage.googleapis.com\""
@@ -328,6 +332,60 @@ class ScriptHostTest {
   }
 
   @Test
+  void suppliedRegistryIsSnapshottedAndBuilderTypesAccumulateIdempotently() throws Exception {
+    ProtoTypeRegistry supplied = ProtoTypeRegistry.newEmptyRegistry();
+    ScriptHost host = ScriptHost.newBuilder().registry(supplied).build();
+    String messageType = Dummy.MyPojo.getDescriptor().getFullName();
+
+    for (int i = 0; i < 3; i++) {
+      Script script =
+          host.buildScript("inp.Property1")
+              .withDeclarations(Decls.newVar("inp", Decls.newObjectType(messageType)))
+              .withTypes(Dummy.MyPojo.getDefaultInstance())
+              .build();
+      assertThat(
+              script.executeWithActivation(
+                  String.class,
+                  Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("value").build())))
+          .isEqualTo("value");
+    }
+
+    assertThat(supplied.findType(messageType)).isNull();
+
+    Script scriptWithoutRepeatedType =
+        host.buildScript("inp.Property1")
+            .withDeclarations(Decls.newVar("inp", Decls.newObjectType(messageType)))
+            .build();
+    assertThat(
+            scriptWithoutRepeatedType.executeWithActivation(
+                String.class,
+                Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("accumulated").build())))
+        .isEqualTo("accumulated");
+  }
+
+  @Test
+  void repeatedProtoTypesAreIdempotentForGeneralAndExactRegistries() throws Exception {
+    for (TypeRegistry registry :
+        List.of(ProtoTypeRegistry.newRegistry(), ProtoTypeRegistry.newExactAggregateRegistry())) {
+      ScriptHost host = ScriptHost.newBuilder().registry(registry).build();
+      for (int i = 0; i < 3; i++) {
+        Script script =
+            host.buildScript("inp.Property1")
+                .withDeclarations(
+                    Decls.newVar(
+                        "inp", Decls.newObjectType(Dummy.MyPojo.getDescriptor().getFullName())))
+                .withTypes(Dummy.MyPojo.getDefaultInstance())
+                .build();
+        assertThat(
+                script.executeWithActivation(
+                    String.class,
+                    Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("value").build())))
+            .isEqualTo("value");
+      }
+    }
+  }
+
+  @Test
   void authorizationExpressionExample() throws Exception {
     Script script = authorizationScript();
 
@@ -451,6 +509,25 @@ class ScriptHostTest {
         .isInstanceOf(ScriptExecutionException.class)
         .hasMessageContaining("forced getAttribute error");
     assertThat(grants(script, Collections.emptyMap())).isFalse();
+  }
+
+  @Test
+  void unknownResultIsReturnedOnlyAsCelValue() throws Exception {
+    Script script =
+        ScriptHost.newBuilder()
+            .build()
+            .buildScript("x")
+            .withDeclarations(Decls.newVar("x", Decls.Int))
+            .build();
+    Map<String, Object> arguments = Collections.singletonMap("x", UnknownT.unknownOf(7));
+
+    assertThat(script.executeWithActivation(Val.class, arguments)).isEqualTo(UnknownT.unknownOf(7));
+    assertThat(script.executeWithActivation(Object.class, arguments))
+        .isEqualTo(UnknownT.unknownOf(7));
+    assertThatThrownBy(() -> script.executeWithActivation(Long.class, arguments))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(
+            "script returned unknown unknown{7}, but expected result type is java.lang.Long");
   }
 
   @Test

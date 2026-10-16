@@ -38,7 +38,6 @@ import org.projectnessie.cel.interpreter.Interpreter;
 
 /** prog is the internal implementation of the Program interface. */
 final class Prog implements Program, Coster {
-  static final EvalState emptyEvalState = newEvalState();
 
   final Env e;
   final Set<EvalOption> evalOpts = EnumSet.noneOf(EvalOption.class);
@@ -79,7 +78,12 @@ final class Prog implements Program, Coster {
   public EvalResult eval(Object input) {
     Val v;
 
-    EvalDetails evalDetails = new EvalDetails(state);
+    EvalState resultState =
+        evalOpts.contains(EvalOption.OptTrackState)
+                || evalOpts.contains(EvalOption.OptExhaustiveEval)
+            ? state
+            : newEvalState();
+    EvalDetails evalDetails = new EvalDetails(resultState);
 
     try {
       // Build a hierarchical activation if there are default vars set.

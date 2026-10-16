@@ -447,6 +447,7 @@ public final class Checker {
     }
     // Function name not declared, record error.
     errors.undeclaredReference(location(e), env.container.name(), fnName);
+    setType(e, Decls.Error);
   }
 
   private void checkOptionalSelect(Expr.Builder e, Call.Builder call, List<Expr.Builder> args) {
@@ -619,6 +620,7 @@ public final class Checker {
     Decl decl = env.lookupIdent(msgVal.getMessageName());
     if (decl == null) {
       errors.undeclaredReference(location(e), env.container.name(), msgVal.getMessageName());
+      setType(e, Decls.Error);
       return;
     }
     // Ensure the type name is fully qualified in the AST.

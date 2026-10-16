@@ -28,14 +28,19 @@ import java.util.Objects;
 /** FileDescription holds a map of all types and enum values declared within a proto file. */
 public final class FileDescription {
 
+  private final FileDescriptor fileDescriptor;
   private final Map<String, PbTypeDescription> types;
+  // The database that may update this description's representation bindings, see Db.copy().
+  Object owner;
   private final Map<String, EnumValueDescription> enums;
   private final Map<String, FieldDescription> extensions;
 
   private FileDescription(
+      FileDescriptor fileDescriptor,
       Map<String, PbTypeDescription> types,
       Map<String, EnumValueDescription> enums,
       Map<String, FieldDescription> extensions) {
+    this.fileDescriptor = fileDescriptor;
     this.types = types;
     this.enums = enums;
     this.extensions = extensions;
@@ -76,7 +81,23 @@ public final class FileDescription {
     Map<String, FieldDescription> extensions = new HashMap<>();
     metadata.extensions.forEach(
         (name, extension) -> extensions.put(name, FieldDescription.newFieldDescription(extension)));
-    return new FileDescription(types, enums, extensions);
+    return new FileDescription(fileDesc, types, enums, extensions);
+  }
+
+  /**
+   * Returns a file description whose mutable containers and type representation bindings are
+   * independent of this description.
+   */
+  FileDescription copy() {
+    Map<String, PbTypeDescription> copiedTypes = new HashMap<>(types.size());
+    types.forEach((name, type) -> copiedTypes.put(name, type.copy()));
+    return new FileDescription(
+        fileDescriptor, copiedTypes, new HashMap<>(enums), new HashMap<>(extensions));
+  }
+
+  /** Returns the descriptor instance that this description was built from. */
+  FileDescriptor fileDescriptor() {
+    return fileDescriptor;
   }
 
   /**

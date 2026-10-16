@@ -16,7 +16,6 @@
 package org.projectnessie.cel;
 
 import static org.projectnessie.cel.CEL.estimateCost;
-import static org.projectnessie.cel.Prog.emptyEvalState;
 import static org.projectnessie.cel.interpreter.EvalState.newEvalState;
 
 import org.projectnessie.cel.interpreter.Coster;
@@ -49,8 +48,8 @@ final class ProgGen implements Program, Coster {
   /** Cost implements the Coster interface method. */
   @Override
   public Cost cost() {
-    // Use an empty state value since no evaluation is performed.
-    Program p = factory.apply(emptyEvalState);
+    // Planning evaluates constants and records their values, so the state must not be shared.
+    Program p = factory.apply(newEvalState());
     return estimateCost(p);
   }
 }
