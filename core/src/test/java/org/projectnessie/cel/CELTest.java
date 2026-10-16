@@ -103,6 +103,7 @@ import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.UnknownT;
 import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Container;
@@ -1099,6 +1100,70 @@ public class CELTest {
         assertThat(program.eval(vars).getVal())
             .as("%s %s", expression, Arrays.toString(options))
             .isSameAs(True);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void elementsNextToAnUnknownElementAreKnown(boolean exactAggregates) {
+    TypeRegistry registry =
+        exactAggregates
+            ? ProtoTypeRegistry.newExactAggregateRegistry()
+            : ProtoTypeRegistry.newRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newVar("xs", Decls.newListType(Decls.Int)),
+                Decls.newVar("any", Decls.Dyn),
+                Decls.newVar("i", Decls.Int)));
+    Object vars =
+        partialVars(
+            Map.of(
+                "m",
+                Map.of("a", 1L, "b", 2L),
+                "xs",
+                List.of(10L, 11L),
+                "any",
+                Map.of("a", List.of(1L), "b", List.of(2L)),
+                "i",
+                1L),
+            attributePattern("m").qualString("a"),
+            attributePattern("xs").qualInt(0),
+            attributePattern("any").qualString("a"));
+
+    for (EvalOption[] options :
+        List.of(
+            new EvalOption[] {OptPartialEval},
+            new EvalOption[] {OptPartialEval, OptOptimize},
+            new EvalOption[] {OptPartialEval, OptDisableNativeEval},
+            new EvalOption[] {OptPartialEval, OptTrackState},
+            new EvalOption[] {OptPartialEval, OptExhaustiveEval})) {
+      for (String expression :
+          List.of(
+              "m.b == 2",
+              "m['b'] == 2",
+              "xs[1] == 11",
+              "xs[i] == 11",
+              "any.b == [2]",
+              "any['b'][0] == 2",
+              "xs[0] == 10 || xs[1] == 11",
+              "[1].exists(z, xs[z] == 11)",
+              "[1].map(z, xs[1]) == [11]")) {
+        Program program = env.program(env.compile(expression).getAst(), evalOptions(options));
+        assertThat(program.eval(vars).getVal())
+            .as("%s %s", expression, Arrays.toString(options))
+            .isSameAs(True);
+      }
+      for (String expression :
+          List.of("m.a", "xs[0]", "any['a'][0]", "[0].exists(z, xs[z] == 10)", "size(xs)")) {
+        Program program = env.program(env.compile(expression).getAst(), evalOptions(options));
+        assertThat(program.eval(vars).getVal())
+            .as("%s %s", expression, Arrays.toString(options))
+            .isInstanceOf(UnknownT.class);
       }
     }
   }

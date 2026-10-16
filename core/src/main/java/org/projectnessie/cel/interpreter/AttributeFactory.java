@@ -276,8 +276,15 @@ public interface AttributeFactory {
   }
 }
 
+/** Attribute factory that can convert a variable to its checked aggregate type. */
+interface CheckedAttributeFactory extends AttributeFactory {
+  /** Returns an attribute for a variable that {@code materializer} converts before it is used. */
+  NamespacedAttribute checkedAttribute(
+      long id, String name, CheckedAggregateMaterializer materializer);
+}
+
 /** Default {@link AttributeFactory} implementation. */
-final class AttrFactory implements AttributeFactory {
+final class AttrFactory implements CheckedAttributeFactory {
   private final Container container;
   private final TypeAdapter adapter;
   private final TypeProvider provider;
@@ -296,7 +303,14 @@ final class AttrFactory implements AttributeFactory {
    */
   @Override
   public AbsoluteAttribute absoluteAttribute(long id, String... names) {
-    return new AbsoluteAttribute(id, names, new ArrayList<>(), adapter, provider, this);
+    return new AbsoluteAttribute(id, names, new ArrayList<>(), adapter, provider, this, null);
+  }
+
+  @Override
+  public AbsoluteAttribute checkedAttribute(
+      long id, String name, CheckedAggregateMaterializer materializer) {
+    return new AbsoluteAttribute(
+        id, new String[] {name}, new ArrayList<>(), adapter, provider, this, materializer);
   }
 
   /**
@@ -374,6 +388,8 @@ final class AttrFactory implements AttributeFactory {
 /**
  * @param namespaceNames namespaceNames represent the names the variable could have based on
  *     declared container (package) of the expression.
+ * @param materializer converts the variable to its checked aggregate type before the qualifiers
+ *     apply, or {@code null}
  */
 record AbsoluteAttribute(
     long id,
@@ -381,7 +397,8 @@ record AbsoluteAttribute(
     List<Qualifier> qualifiers,
     TypeAdapter adapter,
     TypeProvider provider,
-    AttributeFactory fac)
+    AttributeFactory fac,
+    CheckedAggregateMaterializer materializer)
     implements Qualifier, NamespacedAttribute, Coster {
   AbsoluteAttribute(
       long id,
@@ -389,18 +406,21 @@ record AbsoluteAttribute(
       List<Qualifier> qualifiers,
       TypeAdapter adapter,
       TypeProvider provider,
-      AttributeFactory fac) {
+      AttributeFactory fac,
+      CheckedAggregateMaterializer materializer) {
     this.id = id;
     this.namespaceNames = Objects.requireNonNull(namespaceNames);
     this.qualifiers = Objects.requireNonNull(qualifiers);
     this.adapter = Objects.requireNonNull(adapter);
     this.provider = Objects.requireNonNull(provider);
     this.fac = Objects.requireNonNull(fac);
+    this.materializer = materializer;
   }
 
   /** Returns the same variable with other qualifiers. */
   AbsoluteAttribute withQualifiers(List<Qualifier> newQualifiers) {
-    return new AbsoluteAttribute(id, namespaceNames, newQualifiers, adapter, provider, fac);
+    return new AbsoluteAttribute(
+        id, namespaceNames, newQualifiers, adapter, provider, fac, materializer);
   }
 
   /** ID implements the Attribute interface method. */
@@ -513,6 +533,13 @@ record AbsoluteAttribute(
 
   private Object resolveQualifiers(Activation vars, Object obj) {
     Object op = obj;
+    if (materializer != null && !(obj instanceof Val val && isUnknownOrError(val))) {
+      op = materializer.materializeOperand(obj);
+      if (op instanceof Err) {
+        // Like an operand that is not a variable, see RelativeAttribute.
+        throw new ErrException("message: %s", op);
+      }
+    }
     for (int i = 0; i < qualifiers.size(); i++) {
       Qualifier qual = qualifiers.get(i);
       Object op2 = qualify(vars, op, qual, i == qualifiers.size() - 1);
@@ -1418,8 +1445,16 @@ record NullQualifier(long id, Val celValue, TypeAdapter adapter)
  * When the field type is known this can be used to improve the speed and efficiency of field
  * resolution.
  */
-record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter)
+record FieldQualifier(
+    long id,
+    String name,
+    FieldType fieldType,
+    TypeAdapter adapter,
+    CheckedAggregateMaterializer aggregateMaterializer)
     implements Coster, ConstantQualifierEquator, ValQualifier {
+  FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter) {
+    this(id, name, fieldType, adapter, null);
+  }
 
   /** ID is an implementation of the Qualifier interface method. */
   @Override
@@ -1442,7 +1477,12 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
   @Override
   public Val qualifyToVal(Activation vars, Object obj) {
     Object value = qualify(vars, obj);
-    return adapter.nativeToValue(value);
+    if (value instanceof Val val && isUnknownOrError(val)) {
+      return val;
+    }
+    return aggregateMaterializer != null
+        ? aggregateMaterializer.materializeField(value)
+        : adapter.nativeToValue(value);
   }
 
   /** Value implements the ConstantQualifier interface */
@@ -1478,5 +1518,47 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
         + ", adapter="
         + adapter
         + '}';
+  }
+}
+
+/**
+ * Exact aggregate field qualifier that deliberately retains the raw host value for a checked
+ * aggregate source node.
+ */
+final class RawExactAggregateFieldQualifier implements Coster, ConstantQualifierEquator {
+  private final FieldQualifier delegate;
+
+  RawExactAggregateFieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter) {
+    this.delegate = new FieldQualifier(id, name, fieldType, adapter);
+  }
+
+  @Override
+  public long id() {
+    return delegate.id();
+  }
+
+  @Override
+  public Object qualify(Activation vars, Object obj) {
+    return delegate.qualify(vars, obj);
+  }
+
+  @Override
+  public Val value() {
+    return delegate.value();
+  }
+
+  @Override
+  public Cost cost() {
+    return delegate.cost();
+  }
+
+  @Override
+  public boolean qualifierValueEquals(Object value) {
+    return delegate.qualifierValueEquals(value);
+  }
+
+  @Override
+  public String toString() {
+    return "RawExactAggregateFieldQualifier{" + "delegate=" + delegate + '}';
   }
 }

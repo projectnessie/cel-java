@@ -82,7 +82,7 @@ class EvalIdent extends AbstractEval implements Coster {
   protected final String name;
   protected final TypeAdapter adapter;
   // Unknown attribute patterns apply only with partial evaluation, as for attributes.
-  private final boolean partialEval;
+  final boolean partialEval;
 
   EvalIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
     super(id);
@@ -147,6 +147,49 @@ class EvalIdent extends AbstractEval implements Coster {
   @Override
   public String toString() {
     return "EvalIdent{" + "id=" + id + ", name='" + name + '\'' + '}';
+  }
+}
+
+/** Checked aggregate identifier whose ordinary evaluation uses exact checked materialization. */
+class EvalExactAggregateIdent extends EvalIdent {
+  final CheckedAggregateMaterializer materializer;
+
+  EvalExactAggregateIdent(
+      long id,
+      String name,
+      TypeAdapter adapter,
+      CheckedAggregateMaterializer materializer,
+      boolean partialEval) {
+    super(id, name, adapter, partialEval);
+    this.materializer = materializer;
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Object value = resolveRaw(ctx);
+    return value instanceof Val val && isUnknownOrError(val)
+        ? val
+        : materializer.materialize(value);
+  }
+
+  /** Returns the same variable as the operand of an operation that looks up a single key. */
+  Interpretable lookupOperand() {
+    return new EvalExactLookupIdent(this);
+  }
+}
+
+/** Exact aggregate variable in which a single key is looked up. */
+final class EvalExactLookupIdent extends EvalExactAggregateIdent {
+  EvalExactLookupIdent(EvalExactAggregateIdent ident) {
+    super(ident.id, ident.name, ident.adapter, ident.materializer, ident.partialEval);
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Object value = resolveRaw(ctx);
+    return value instanceof Val val && isUnknownOrError(val)
+        ? val
+        : materializer.materializeOperand(value);
   }
 }
 

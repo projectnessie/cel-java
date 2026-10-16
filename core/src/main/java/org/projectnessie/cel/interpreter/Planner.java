@@ -52,6 +52,9 @@ import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.UintT;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
+import org.projectnessie.cel.common.types.ref.ExactAggregateTypeAdapter;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
 import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
@@ -240,6 +243,16 @@ final class Planner implements InterpretablePlanner {
       // It is a variable that has a type as its value.
     }
 
+    // Exact aggregate activation values are materialized against their checked type in every plan,
+    // so decorators cannot change how a host value is interpreted.
+    if (adapter instanceof ExactAggregateTypeAdapter exactAdapter
+        && isAggregateType(cType)
+        && !isLocalVariable(id)) {
+      CheckedAggregateMaterializer materializer =
+          new CheckedAggregateMaterializer(exactAdapter, cType);
+      return new EvalExactAggregateIdent(id, identName, adapter, materializer, partialEval());
+    }
+
     // Otherwise, evaluate the checked top-level variable directly for ordinary plans. Decorated
     // programs keep the attribute shape because custom decorators may inspect attributes.
     if (decorators.length == 0) {
@@ -268,7 +281,10 @@ final class Planner implements InterpretablePlanner {
     return new EvalAttr(adapter, attrFactory.absoluteAttribute(id, identName));
   }
 
-  /** Tests whether an identifier is a loop variable or an accumulator. */
+  /**
+   * Tests whether an identifier is a loop variable or an accumulator. These hold CEL values that
+   * the evaluation itself produced, so the contract for exact host values does not apply to them.
+   */
   private boolean isLocalVariable(long id) {
     if (localVariables == null) {
       Set<Long> ids = new HashSet<>();
@@ -340,8 +356,10 @@ final class Planner implements InterpretablePlanner {
 
     Select sel = expr.getSelectExpr();
     // Plan the operand evaluation.
-    Interpretable op =
-        decorators.length == 0 ? planSelectOperand(sel.getOperand()) : plan(sel.getOperand());
+    Interpretable op = checkedOperand(sel.getOperand(), sel.getTestOnly());
+    if (op == null) {
+      op = decorators.length == 0 ? planSelectOperand(sel.getOperand()) : plan(sel.getOperand());
+    }
 
     // Determine the field type if this is a proto message type.
     FieldType fieldType = null;
@@ -371,17 +389,21 @@ final class Planner implements InterpretablePlanner {
       return new EvalTestOnly(expr.getId(), asEstablished(op), stringOf(sel.getField()), fieldType);
     }
     // Build a qualifier.
+    boolean rawExactAggregateField = exactAggregateField(expr, opType, fieldType);
     Qualifier qual =
         fieldType == null
             ? attrFactory.newQualifier(opType, expr.getId(), sel.getField())
-            : new FieldQualifier(expr.getId(), sel.getField(), fieldType, adapter);
+            : rawExactAggregateField
+                ? new RawExactAggregateFieldQualifier(
+                    expr.getId(), sel.getField(), fieldType, adapter)
+                : fieldQualifier(expr, sel, fieldType);
     if (qual == null) {
       return null;
     }
     // Lastly, create a field selection Interpretable.
     if (op instanceof InterpretableAttribute attr) {
       attr.addQualifier(qual);
-      return specializeScalarSelector(expr, opType, fieldType, attr);
+      return specializeSelector(expr, opType, fieldType, attr);
     }
 
     InterpretableAttribute relAttr = relativeAttr(op.id(), asEstablished(op));
@@ -389,7 +411,45 @@ final class Planner implements InterpretablePlanner {
       return null;
     }
     relAttr.addQualifier(qual);
-    return specializeScalarSelector(expr, opType, fieldType, relAttr);
+    return specializeSelector(expr, opType, fieldType, relAttr);
+  }
+
+  private boolean exactAggregateField(Expr expr, Type operandType, FieldType fieldType) {
+    if (operandType == null
+        || operandType.getMessageType().isEmpty()
+        || expr.getExprKindCase() != Expr.ExprKindCase.SELECT_EXPR) {
+      return false;
+    }
+    Select select = expr.getSelectExpr();
+    Type checkedType = typeMap.get(expr.getId());
+    // Partial evaluation keeps the field in the attribute, so unknown patterns on an element or key
+    // below it match like in decorated plans, which materialize the field the same way.
+    return decorators.length == 0
+        && !partialEval()
+        && fieldType != null
+        && isAggregateType(checkedType)
+        && provider == adapter
+        && provider instanceof ExactAggregateFieldProvider exactProvider
+        && exactProvider.isExactAggregateField(
+            operandType.getMessageType(), select.getField(), checkedType)
+        && adapter instanceof ExactAggregateTypeAdapter;
+  }
+
+  private FieldQualifier fieldQualifier(Expr expr, Select select, FieldType fieldType) {
+    Type resultType = typeMap.get(expr.getId());
+    CheckedAggregateMaterializer materializer = null;
+    Type operandType = typeMap.get(select.getOperand().getId());
+    if (isAggregateType(resultType)
+        && provider == adapter
+        && operandType != null
+        && !operandType.getMessageType().isEmpty()
+        && provider instanceof ExactAggregateFieldProvider exactProvider
+        && exactProvider.isExactAggregateField(
+            operandType.getMessageType(), select.getField(), resultType)
+        && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
+      materializer = new CheckedAggregateMaterializer(exactAdapter, resultType);
+    }
+    return new FieldQualifier(expr.getId(), select.getField(), fieldType, adapter, materializer);
   }
 
   private Interpretable specializeScalarSelector(
@@ -401,11 +461,56 @@ final class Planner implements InterpretablePlanner {
       return attribute;
     }
     boolean exactMap = exactStringMapResult(expr, operandType);
+    // Jackson registries also declare standard scalar fields, but only their string fields are
+    // planned natively; proto registries are trusted for all scalar field kinds.
     boolean exactField =
         fieldType != null
             && provider instanceof StandardScalarFieldProvider
-            && !operandType.getMessageType().startsWith("google.protobuf.");
+            && !operandType.getMessageType().startsWith("google.protobuf.")
+            && (provider instanceof ProtoTypeRegistry
+                || hasPrimitiveType(expr.getId(), PrimitiveType.STRING));
     return exactMap || exactField ? specializeScalarAttribute(expr, attribute) : attribute;
+  }
+
+  private Interpretable specializeSelector(
+      Expr expr, Type operandType, FieldType fieldType, InterpretableAttribute attribute) {
+    Type resultType = typeMap.get(expr.getId());
+    if (exactAggregateField(expr, operandType, fieldType)
+        && resultType != null
+        && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
+      CheckedAggregateMaterializer materializer =
+          new CheckedAggregateMaterializer(exactAdapter, resultType);
+      return new EvalExactAggregateFieldAttr(expr.getId(), attribute.attr(), materializer);
+    }
+    return specializeScalarSelector(expr, operandType, fieldType, attribute);
+  }
+
+  /**
+   * Returns an attribute for an exact aggregate variable from which an element is selected, or
+   * {@code null} for other operands. In contrast to the variable itself, the attribute does not
+   * convert the whole host map, and unknown patterns match the selected element.
+   */
+  private InterpretableAttribute checkedOperand(Expr operand, boolean presenceTest) {
+    Type checkedType = typeMap.get(operand.getId());
+    if (!(adapter instanceof ExactAggregateTypeAdapter exactAdapter)
+        || !(attrFactory instanceof CheckedAttributeFactory checkedFactory)
+        || !isAggregateType(checkedType)
+        || isLocalVariable(operand.getId())
+        // Decorators can observe the operand of a presence test.
+        || (presenceTest && decorators.length != 0)) {
+      return null;
+    }
+    Reference reference = topLevelReference(operand);
+    return reference == null
+        ? null
+        : relativeAttr(
+            operand.getId(),
+            new EvalAttr(
+                adapter,
+                checkedFactory.checkedAttribute(
+                    operand.getId(),
+                    reference.getName(),
+                    new CheckedAggregateMaterializer(exactAdapter, checkedType))));
   }
 
   private Interpretable planSelectOperand(Expr operand) {
@@ -420,6 +525,10 @@ final class Planner implements InterpretablePlanner {
 
     Type cType = typeMap.get(operand.getId());
     if (cType != null && cType.getType() != Type.getDefaultInstance()) {
+      return plan(operand);
+    }
+    // An exact aggregate variable is materialized against its checked type, as in decorated plans.
+    if (adapter instanceof ExactAggregateTypeAdapter && isAggregateType(cType)) {
       return plan(operand);
     }
 
@@ -518,6 +627,12 @@ final class Planner implements InterpretablePlanner {
       Interpretable constantSetMembership = foldConstantSetMembership(expr, resolvedFunc, args);
       if (constantSetMembership != null) {
         return constantSetMembership;
+      }
+      // Decorators can observe the operand.
+      if (decorators.length == 0
+          && argCount == 2
+          && args[1] instanceof EvalExactAggregateIdent aggregate) {
+        args[1] = aggregate.lookupOperand();
       }
     }
 
@@ -1064,6 +1179,11 @@ final class Planner implements InterpretablePlanner {
         : null;
   }
 
+  private InterpretableAttribute operandAttr(Expr operandExpr, Interpretable planned) {
+    InterpretableAttribute checked = checkedOperand(operandExpr, false);
+    return checked != null ? checked : relativeAttr(planned.id(), planned);
+  }
+
   /**
    * planCallIndex either extends an attribute with the argument to the index operation, or creates
    * a relative attribute based on the return of a function call or operation.
@@ -1074,7 +1194,7 @@ final class Planner implements InterpretablePlanner {
     Type opType = typeMap.get(operandExpr.getId());
     Interpretable op = asEstablished(attributeOperand(operandExpr, args[0]));
     Interpretable ind = args[1];
-    InterpretableAttribute opAttr = relativeAttr(op.id(), op);
+    InterpretableAttribute opAttr = operandAttr(operandExpr, op);
     if (opAttr == null) {
       return null;
     }
@@ -1542,6 +1662,14 @@ final class Planner implements InterpretablePlanner {
     return type != null
         && type.getTypeKindCase() == Type.TypeKindCase.PRIMITIVE
         && type.getPrimitive() == primitiveType;
+  }
+
+  private static boolean isAggregateType(Type type) {
+    if (type == null) {
+      return false;
+    }
+    return type.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE
+        || type.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE;
   }
 
   private boolean hasNullType(long id) {

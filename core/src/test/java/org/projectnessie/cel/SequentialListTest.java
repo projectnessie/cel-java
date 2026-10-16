@@ -40,6 +40,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.extension.MathLib;
 import org.projectnessie.cel.extension.StringsLib;
@@ -80,19 +81,22 @@ class SequentialListTest {
             "us",
                 new CountingList(
                     gets, LongStream.range(0, SIZE).mapToObj(ULong::valueOf).toList()));
-    var env = env();
-    var checked = env.compile(expression);
-    assertThat(checked.hasIssues()).as(() -> checked.getIssues().toString()).isFalse();
-    for (var options :
-        List.of(
-            evalOptions(),
-            evalOptions(OptDisableNativeEval),
-            evalOptions(OptTrackState),
-            evalOptions(OptExhaustiveEval))) {
-      gets.set(0);
-      Val result = env.program(checked.getAst(), options).eval(input).getVal();
-      assertThat(result.value()).as(result::toString).isEqualTo(true);
-      assertThat(gets).hasValue(0);
+    for (TypeRegistry registry :
+        List.of(ProtoTypeRegistry.newRegistry(), ProtoTypeRegistry.newExactAggregateRegistry())) {
+      var env = env(registry);
+      var checked = env.compile(expression);
+      assertThat(checked.hasIssues()).as(() -> checked.getIssues().toString()).isFalse();
+      for (var options :
+          List.of(
+              evalOptions(),
+              evalOptions(OptDisableNativeEval),
+              evalOptions(OptTrackState),
+              evalOptions(OptExhaustiveEval))) {
+        gets.set(0);
+        Val result = env.program(checked.getAst(), options).eval(input).getVal();
+        assertThat(result.value()).as(result::toString).isEqualTo(true);
+        assertThat(gets).hasValue(0);
+      }
     }
   }
 
@@ -101,7 +105,7 @@ class SequentialListTest {
   void conversionUsesTheIterator(Class<?> target) {
     AtomicInteger gets = new AtomicInteger();
     var xs = new CountingList(gets, LongStream.range(0, SIZE).boxed().toList());
-    var env = env();
+    var env = env(ProtoTypeRegistry.newRegistry());
     Val result = env.program(env.compile("xs").getAst()).eval(Map.of("xs", xs)).getVal();
 
     assertThat(env.getTypeAdapter().valueToNative(result, target)).isNotNull();
@@ -109,9 +113,9 @@ class SequentialListTest {
     assertThat(gets).hasValue(0);
   }
 
-  private static Env env() {
+  private static Env env(TypeRegistry registry) {
     return Env.newCustomEnv(
-        ProtoTypeRegistry.newRegistry(),
+        registry,
         List.of(
             StdLib(),
             StringsLib.strings(),

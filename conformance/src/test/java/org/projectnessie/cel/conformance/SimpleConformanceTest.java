@@ -32,6 +32,10 @@ import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EnvOption.macros;
 import static org.projectnessie.cel.EnvOption.types;
 import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
+import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
+import static org.projectnessie.cel.EvalOption.OptOptimize;
+import static org.projectnessie.cel.EvalOption.OptPartialEval;
+import static org.projectnessie.cel.EvalOption.OptTrackState;
 import static org.projectnessie.cel.Library.StdLib;
 import static org.projectnessie.cel.ProgramOption.evalOptions;
 import static org.projectnessie.cel.common.types.BoolT.True;
@@ -97,14 +101,15 @@ import org.projectnessie.cel.Ast;
 import org.projectnessie.cel.Env;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.EnvOption;
+import org.projectnessie.cel.EvalOption;
 import org.projectnessie.cel.Program;
 import org.projectnessie.cel.Program.EvalResult;
 import org.projectnessie.cel.common.CELError;
-import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.TypeT;
 import org.projectnessie.cel.common.types.Types;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
@@ -190,19 +195,59 @@ class SimpleConformanceTest {
           "enums/strong_proto3/convert_string",
           "enums/strong_proto3/convert_string_bad");
 
+  /**
+   * A logical operator absorbs the error of a constant operand. An optimized program reports that
+   * error when it is created, as in cel-go.
+   */
+  private static final Set<String> ABSORBED_CONSTANT_ERRORS =
+      Set.of(
+          "fields/map_fields/map_bad_key_type_or_true",
+          "fields/map_fields/map_bad_key_type_and_false");
+
   private static final Set<String> matchedSkips = new LinkedHashSet<>();
   private static final AtomicInteger total = new AtomicInteger();
   private static final AtomicInteger passed = new AtomicInteger();
   private static final AtomicInteger skipped = new AtomicInteger();
 
   private enum EvaluationMode {
-    NATIVE_ENABLED("native evaluation enabled"),
-    NATIVE_DISABLED("native evaluation disabled");
+    NATIVE_ENABLED("native evaluation enabled", false),
+    NATIVE_DISABLED("native evaluation disabled", false, OptDisableNativeEval),
+    OPTIMIZED("optimized", false, OptOptimize),
+    OPTIMIZED_NATIVE_DISABLED(
+        "optimized, native evaluation disabled", false, OptOptimize, OptDisableNativeEval),
+    STATE_TRACKING("state tracking", false, OptTrackState),
+    EXHAUSTIVE("exhaustive", false, OptExhaustiveEval),
+    PARTIAL("partial", false, OptPartialEval),
+    EXACT_NATIVE_ENABLED("exact registry, native evaluation enabled", true),
+    EXACT_NATIVE_DISABLED("exact registry, native evaluation disabled", true, OptDisableNativeEval),
+    EXACT_OPTIMIZED("exact registry, optimized", true, OptOptimize),
+    EXACT_EXHAUSTIVE("exact registry, exhaustive", true, OptExhaustiveEval);
 
     private final String displayName;
+    private final boolean exactRegistry;
+    private final EvalOption[] options;
 
-    EvaluationMode(String displayName) {
+    EvaluationMode(String displayName, boolean exactRegistry, EvalOption... options) {
       this.displayName = displayName;
+      this.exactRegistry = exactRegistry;
+      this.options = options;
+    }
+
+    /**
+     * An optimized program evaluates constants when it is created, and then also reports their
+     * errors.
+     */
+    boolean optimized() {
+      return List.of(options).contains(OptOptimize);
+    }
+
+    Env newEnv(List<EnvOption> options) {
+      if (!exactRegistry) {
+        return Env.newEnv(options.toArray(new EnvOption[0]));
+      }
+      List<EnvOption> all = new ArrayList<>(options);
+      all.add(0, StdLib());
+      return newCustomEnv(ProtoTypeRegistry.newExactAggregateRegistry(), all);
     }
   }
 
@@ -347,6 +392,14 @@ class SimpleConformanceTest {
         return;
       }
 
+      if (mode.optimized() && ABSORBED_CONSTANT_ERRORS.contains(testPath)) {
+        ExprValue actual = ConformanceEvaluator.evalParsed(mode, test, parsedExpr);
+        if (actual.getKindCase() != ExprValue.KindCase.ERROR) {
+          throw new AssertionError("got " + print(actual) + ", want the error of a constant");
+        }
+        return;
+      }
+
       String evaluationPath = mode.displayName + "/" + testPath;
       match(evaluationPath, test, ConformanceEvaluator.evalParsed(mode, test, parsedExpr));
       if (checkedExpr != null) {
@@ -418,27 +471,44 @@ class SimpleConformanceTest {
     }
 
     private static ExprValue eval(EvaluationMode mode, SimpleTest test, Ast ast) {
-      Env env = newEnv(conformanceEnvOptions(test).toArray(new EnvOption[0]));
+      Env env = mode.newEnv(conformanceEnvOptions(test));
 
-      Program program =
-          mode == EvaluationMode.NATIVE_ENABLED
-              ? env.program(ast)
-              : env.program(ast, evalOptions(OptDisableNativeEval));
+      Program program;
+      try {
+        program = env.program(ast, evalOptions(mode.options));
+      } catch (RuntimeException e) {
+        if (mode.optimized()) {
+          return errorValue(e.getMessage());
+        }
+        throw e;
+      }
       Map<String, Object> args = new HashMap<>();
       test.getBindingsMap()
           .forEach(
-              (name, exprValue) ->
-                  args.put(name, exprValueToRefValue(env.getTypeAdapter(), exprValue)));
+              (name, exprValue) -> {
+                Val value = exprValueToRefValue(env.getTypeAdapter(), exprValue);
+                args.put(name, mode.exactRegistry ? hostValue(env.getTypeAdapter(), value) : value);
+              });
 
       EvalResult res = program.eval(args);
       if (!isError(res.getVal())) {
         return refValueToExprValue(env.getTypeAdapter(), res.getVal());
       }
+      return errorValue(res.getVal().toString());
+    }
 
-      Err err = (Err) res.getVal();
+    private static ExprValue errorValue(String message) {
       return ExprValue.newBuilder()
-          .setError(ErrorSet.newBuilder().addErrors(Status.newBuilder().setMessage(err.toString())))
+          .setError(ErrorSet.newBuilder().addErrors(Status.newBuilder().setMessage(message)))
           .build();
+    }
+
+    /** Exact registries accept only host lists and maps, not CEL values. */
+    private static Object hostValue(TypeAdapter adapter, Val value) {
+      if (value instanceof Lister) {
+        return adapter.valueToNative(value, List.class);
+      }
+      return value instanceof Mapper ? adapter.valueToNative(value, Map.class) : value;
     }
 
     private static List<EnvOption> conformanceEnvOptions(SimpleTest test, EnvOption... options) {

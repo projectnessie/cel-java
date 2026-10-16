@@ -1,0 +1,155 @@
+/*
+ * Copyright (C) 2026 The Authors of CEL-Java
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.projectnessie.cel;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.projectnessie.cel.EnvOption.declarations;
+import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
+import static org.projectnessie.cel.EvalOption.OptOptimize;
+import static org.projectnessie.cel.Library.StdLib;
+import static org.projectnessie.cel.ProgramOption.evalOptions;
+import static org.projectnessie.cel.checker.Decls.Double;
+import static org.projectnessie.cel.checker.Decls.Int;
+import static org.projectnessie.cel.checker.Decls.String;
+import static org.projectnessie.cel.checker.Decls.newListType;
+import static org.projectnessie.cel.checker.Decls.newMapType;
+import static org.projectnessie.cel.checker.Decls.newObjectType;
+import static org.projectnessie.cel.checker.Decls.newVar;
+
+import com.google.api.expr.v1alpha1.Type;
+import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Message;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.projectnessie.cel.common.types.Err;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.ref.Val;
+
+/**
+ * Results of operations on lists and maps, with fixed expected values. Tests that only compare two
+ * plans do not notice an error that both have.
+ */
+class AggregateResultsTest {
+  private static final Type MESSAGE = newObjectType(TestAllTypes.getDescriptor().getFullName());
+
+  static Stream<Arguments> protobufMaps() {
+    TestAllTypes one = TestAllTypes.newBuilder().putMapInt32Int32(1, 1).build();
+    TestAllTypes otherValue = TestAllTypes.newBuilder().putMapInt32Int32(1, 5).build();
+    TestAllTypes more =
+        TestAllTypes.newBuilder().putMapInt32Int32(1, 1).putMapInt32Int32(2, 2).build();
+    TestAllTypes unsigned = TestAllTypes.newBuilder().putMapUint32Uint64(1, 1L).build();
+    TestAllTypes text = TestAllTypes.newBuilder().putMapInt32String(1, "a").build();
+    return Stream.of(
+        // A key outside of the range of the field type is not the truncated key.
+        arguments("a.map_int32_int32[1] == 1", Map.of("a", one), true),
+        arguments("a.map_int32_int32[4294967297] == 1", Map.of("a", one), "no such key"),
+        arguments("4294967297 in a.map_int32_int32", Map.of("a", one), false),
+        arguments("a.map_uint32_uint64[1u] == 1u", Map.of("a", unsigned), true),
+        arguments("a.map_uint32_uint64[4294967297u] == 1u", Map.of("a", unsigned), "no such key"),
+        arguments("a.map_int32_string[1] == 'a'", Map.of("a", text), true),
+        arguments("a.map_int32_int32 == b.map_int32_int32", Map.of("a", one, "b", one), true),
+        arguments("a.map_int32_int32 == b.map_int32_int32", Map.of("a", one, "b", more), false),
+        arguments("a.map_int32_int32 == b.map_int32_int32", Map.of("a", more, "b", one), false),
+        arguments(
+            "a.map_int32_int32 == b.map_int32_int32", Map.of("a", one, "b", otherValue), false));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void protobufMaps(String expression, Map<String, Message> generated, Object expected)
+      throws Exception {
+    Map<String, Object> dynamic = new HashMap<>();
+    for (Map.Entry<String, Message> message : generated.entrySet()) {
+      dynamic.put(
+          message.getKey(),
+          DynamicMessage.parseFrom(
+              TestAllTypes.getDescriptor(), message.getValue().toByteString()));
+    }
+    Map<String, Type> types = Map.of("a", MESSAGE, "b", MESSAGE);
+    for (boolean exact : new boolean[] {false, true}) {
+      assertResult(exact, types, expression, new HashMap<>(generated), expected);
+      assertResult(exact, types, expression, dynamic, expected);
+    }
+  }
+
+  static Stream<Arguments> exactContract() {
+    return Stream.of(
+        arguments("size(ld) == 1", Map.of("ld", new long[] {1L}), "exact aggregate"),
+        arguments("mi[1] == 'a'", Map.of("mi", Map.of(1L, "a", 1, "b")), "repeated key"));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void exactContract(String expression, Map<String, Object> input, Object expected) {
+    assertResult(
+        true,
+        Map.of("ld", newListType(Double), "mi", newMapType(Int, String)),
+        expression,
+        input,
+        expected);
+  }
+
+  /** {@code expected} is the result, or a part of the message of the expected error. */
+  private static void assertResult(
+      boolean exact,
+      Map<String, Type> types,
+      String expression,
+      Map<String, Object> input,
+      Object expected) {
+    TestAllTypes message = TestAllTypes.getDefaultInstance();
+    Env env =
+        Env.newCustomEnv(
+            exact
+                ? ProtoTypeRegistry.newExactAggregateRegistry(message)
+                : ProtoTypeRegistry.newRegistry(message),
+            List.of(
+                StdLib(),
+                declarations(
+                    types.entrySet().stream()
+                        .map(variable -> newVar(variable.getKey(), variable.getValue()))
+                        .toList())));
+    Env.AstIssuesTuple checked = env.compile(expression);
+    assertThat(checked.hasIssues()).as(expression).isFalse();
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      Program program = env.program(checked.getAst(), evalOptions(options));
+      assertValue(program.eval(input).getVal(), expected, expression, exact, options);
+    }
+  }
+
+  private static void assertValue(
+      Val value, Object expected, String expression, boolean exact, EvalOption... options) {
+    if (expected instanceof String message) {
+      assertThat(value)
+          .as("%s, exact: %s, options: %s", expression, exact, List.of(options))
+          .isInstanceOf(Err.class);
+      assertThat(value.toString()).as(expression).contains(message);
+    } else {
+      assertThat(value.value())
+          .as("%s, exact: %s, options: %s", expression, exact, List.of(options))
+          .isEqualTo(expected);
+    }
+  }
+}

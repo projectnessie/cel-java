@@ -15,10 +15,14 @@
  */
 package org.projectnessie.cel.interpreter;
 
+import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.newErr;
+import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
+import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 import static org.projectnessie.cel.interpreter.ValueSignal.signal;
 
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
+import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
 
 abstract class NativeScalarAttr extends EvalAttr {
@@ -124,5 +128,48 @@ final class NativeNullAttr extends NativePlainAttr implements NativeNullCapabili
   @Override
   public void evalNull(Activation activation) {
     NativeSupport.nullValue(adapter, resolveNative(activation));
+  }
+}
+
+/** Checked exact aggregate field whose getter result remains raw until its consumer chooses. */
+class EvalExactAggregateFieldAttr extends AbstractEval implements Coster {
+  private final Attribute attribute;
+  final CheckedAggregateMaterializer materializer;
+
+  EvalExactAggregateFieldAttr(
+      long id, Attribute attribute, CheckedAggregateMaterializer materializer) {
+    super(id);
+    this.attribute = attribute;
+    this.materializer = materializer;
+  }
+
+  final Object resolveRaw(Activation activation) {
+    try {
+      return attribute.resolve(activation);
+    } catch (ValueSignal failure) {
+      throw failure;
+    } catch (Exception failure) {
+      throw signal(newErr(failure, failure.toString()));
+    }
+  }
+
+  final Val materializeField(Object value) {
+    return value instanceof Val val && (isError(val) || isUnknown(val))
+        ? val
+        : materializer.materializeField(value);
+  }
+
+  @Override
+  public Val eval(Activation activation) {
+    try {
+      return materializeField(resolveRaw(activation));
+    } catch (ValueSignal failure) {
+      return failure.value;
+    }
+  }
+
+  @Override
+  public Cost cost() {
+    return estimateCost(attribute);
   }
 }

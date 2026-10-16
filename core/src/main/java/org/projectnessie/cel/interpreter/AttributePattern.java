@@ -206,7 +206,7 @@ public final class AttributePattern {
     return new PartialAttributeFactory(container, adapter, provider);
   }
 
-  static final class PartialAttributeFactory implements AttributeFactory {
+  static final class PartialAttributeFactory implements CheckedAttributeFactory {
     private final AttrFactory fac;
     private final Container container;
     private final TypeAdapter adapter;
@@ -242,6 +242,13 @@ public final class AttributePattern {
     @Override
     public NamespacedAttribute absoluteAttribute(long id, String... names) {
       AbsoluteAttribute attr = fac.absoluteAttribute(id, names);
+      return new AttributeMatcher(this, attr, new ArrayList<>());
+    }
+
+    @Override
+    public NamespacedAttribute checkedAttribute(
+        long id, String name, CheckedAggregateMaterializer materializer) {
+      AbsoluteAttribute attr = fac.checkedAttribute(id, name, materializer);
       return new AttributeMatcher(this, attr, new ArrayList<>());
     }
 

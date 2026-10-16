@@ -26,7 +26,9 @@ import static org.projectnessie.cel.CEL.partialVars;
 import static org.projectnessie.cel.Env.newCustomEnv;
 import static org.projectnessie.cel.Env.newEnv;
 import static org.projectnessie.cel.EnvOption.customTypeAdapter;
+import static org.projectnessie.cel.EnvOption.customTypeProvider;
 import static org.projectnessie.cel.EnvOption.declarations;
+import static org.projectnessie.cel.EnvOption.types;
 import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
 import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
 import static org.projectnessie.cel.EvalOption.OptOptimize;
@@ -44,9 +46,12 @@ import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
+import static org.projectnessie.cel.extension.OptionalLib.optionals;
 
 import com.google.api.expr.v1alpha1.Constant;
 import com.google.api.expr.v1alpha1.Type;
+import com.google.protobuf.DynamicMessage;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -84,6 +89,7 @@ import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
 import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
+import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Adder;
 import org.projectnessie.cel.common.types.traits.Trait;
@@ -347,6 +353,105 @@ class NativePlanTest {
     assertCurrentPlan(program);
     assertThat(program.eval(Map.of("attrs", Map.of("answer", 50_021L), "key", "answer")).getVal())
         .isEqualTo(intOf(50_021L));
+  }
+
+  @TestFactory
+  Stream<DynamicTest> evaluatesGeneratedDynamicAndWrappedProtobufStringSelectors()
+      throws Exception {
+    String messageType = TestAllTypes.getDescriptor().getFullName();
+    Env protoEnv =
+        newEnv(
+            types(TestAllTypes.getDefaultInstance()),
+            declarations(
+                Decls.newVar("msg", Decls.newObjectType(messageType)),
+                Decls.newVar("target", Decls.Int)));
+    TestAllTypes message =
+        TestAllTypes.newBuilder().setSingleInt64(50_021L).setSingleString("cel").build();
+    DynamicMessage dynamic =
+        DynamicMessage.parseFrom(TestAllTypes.getDescriptor(), message.toByteString());
+    Val wrapped = protoEnv.getTypeAdapter().nativeToValue(message);
+
+    Map<String, Object> presentNull = new java.util.HashMap<>();
+    presentNull.put("msg", null);
+
+    return Stream.of(
+        dynamicTest(
+            "generated message equality",
+            () -> assertExpression(protoEnv, "msg.single_string == 'cel'", Map.of("msg", message))),
+        dynamicTest(
+            "dynamic message",
+            () -> assertExpression(protoEnv, "msg.single_string", Map.of("msg", dynamic))),
+        dynamicTest(
+            "wrapped message",
+            () -> assertExpression(protoEnv, "msg.single_string", Map.of("msg", wrapped))),
+        dynamicTest(
+            "default message",
+            () ->
+                assertExpression(
+                    protoEnv,
+                    "msg.single_string",
+                    Map.of("msg", TestAllTypes.getDefaultInstance()))),
+        dynamicTest(
+            "wrong runtime object",
+            () -> assertExpression(protoEnv, "msg.single_string", Map.of("msg", "wrong object"))),
+        dynamicTest(
+            "message error",
+            () ->
+                assertExpression(
+                    protoEnv, "msg.single_string", Map.of("msg", newErr("message error")))),
+        dynamicTest(
+            "message unknown",
+            () -> assertExpression(protoEnv, "msg.single_string", Map.of("msg", unknownOf(91L)))),
+        dynamicTest(
+            "absent message", () -> assertExpression(protoEnv, "msg.single_string", Map.of())),
+        dynamicTest(
+            "present null message",
+            () -> assertExpression(protoEnv, "msg.single_string", presentNull)));
+  }
+
+  @Test
+  void evaluatesGeneratedAndDynamicProtobufPrimitiveSelectors() throws Exception {
+    String messageType = TestAllTypes.getDescriptor().getFullName();
+    Env protoEnv =
+        newEnv(
+            types(TestAllTypes.getDefaultInstance()),
+            declarations(
+                Decls.newVar("msg", Decls.newObjectType(messageType)),
+                Decls.newVar("target", Decls.Int)));
+    TestAllTypes generated =
+        TestAllTypes.newBuilder()
+            .setSingleBool(true)
+            .setSingleInt64(50_021L)
+            .setSingleDouble(-0.0d)
+            .build();
+    DynamicMessage dynamic =
+        DynamicMessage.parseFrom(TestAllTypes.getDescriptor(), generated.toByteString());
+
+    for (Object message : List.of(generated, dynamic)) {
+      assertExpression(protoEnv, "msg.single_bool", Map.of("msg", message));
+      assertExpression(
+          protoEnv, "msg.single_int64 == target", Map.of("msg", message, "target", 50_021L));
+      assertExpression(protoEnv, "msg.single_double == -0.0", Map.of("msg", message));
+    }
+  }
+
+  @Test
+  void protobufSelectorsHonorTheConfiguredAttributeFactory() {
+    String messageType = TestAllTypes.getDescriptor().getFullName();
+    Env protoEnv =
+        newEnv(
+            types(TestAllTypes.getDefaultInstance()),
+            declarations(Decls.newVar("msg", Decls.newObjectType(messageType))));
+    Ast ast = compile(protoEnv, "msg.single_string == 'cel'");
+    Prog nativeProgram = (Prog) protoEnv.program(ast);
+    Prog interpreterProgram = (Prog) protoEnv.program(ast, evalOptions(OptDisableNativeEval));
+    Object input =
+        partialVars(
+            Map.of("msg", TestAllTypes.newBuilder().setSingleString("cel").build()),
+            attributePattern("msg").qualString("single_string"));
+
+    assertIntegratedPlan(nativeProgram, "msg.single_string == 'cel'");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
   }
 
   @TestFactory
@@ -930,6 +1035,61 @@ class NativePlanTest {
     }
   }
 
+  static Stream<Arguments> listIndexesOfAnotherTypeAreNotTheElement() {
+    return Stream.of(
+        arguments("xs[key]", "admin", null),
+        arguments("xs[key]", true, null),
+        arguments("xs[key]", 1.5d, null),
+        arguments("xs[key]", null, null),
+        arguments("xs[key]", 1.0d, stringOf("b")),
+        arguments("xs[key]", ULong.valueOf(1L), stringOf("b")),
+        arguments("xs.map(x, xs[key])[0]", "admin", null),
+        arguments("xs.map(x, xs[key])[0]", 1.0d, stringOf("b")),
+        arguments("[xs][0][key]", "admin", null),
+        arguments("(xs + xs)[key]", "admin", null),
+        arguments("(xs + xs)[key]", 1.5d, null),
+        arguments("(xs + xs)[key]", 1.0d, stringOf("b")),
+        arguments("(xs + xs + xs)[key]", ULong.valueOf(1L), stringOf("b")),
+        arguments("(xs + xs)[key] + '!'", 1.0d, stringOf("b!")),
+        arguments("([xs] + [xs])[key][0]", 1.0d, stringOf("a")));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void listIndexesOfAnotherTypeAreNotTheElement(String expression, Object key, Val expected) {
+    // Declared as int, but the host provides a value of another type.
+    Map<String, Object> vars = new HashMap<>();
+    vars.put("key", key);
+    for (Object list : new Object[] {List.of("a", "b"), new String[] {"a", "b"}}) {
+      vars.put("xs", list);
+      for (TypeRegistry registry :
+          new TypeRegistry[] {
+            ProtoTypeRegistry.newRegistry(), ProtoTypeRegistry.newExactAggregateRegistry()
+          }) {
+        Env listEnv =
+            newEnv(
+                customTypeAdapter(registry),
+                customTypeProvider(registry),
+                declarations(
+                    Decls.newVar("xs", Decls.newListType(Decls.String)),
+                    Decls.newVar("key", Decls.Int)));
+        Ast ast = compile(listEnv, expression);
+        for (EvalOption[] options :
+            new EvalOption[][] {
+              {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+            }) {
+          Val actual = listEnv.program(ast, evalOptions(options)).eval(vars).getVal();
+          String description = "%s with %s".formatted(expression, Arrays.toString(options));
+          if (expected == null) {
+            assertThat(actual).describedAs(description).isInstanceOf(Err.class);
+          } else {
+            assertThat(actual).describedAs(description).isEqualTo(expected);
+          }
+        }
+      }
+    }
+  }
+
   @Test
   void constantIntKeysAreNotNarrowedAndFindCelValueKeys() {
     Ast wide = compile("names[4294967297]");
@@ -1142,6 +1302,35 @@ class NativePlanTest {
       assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal()).isSameAs(True);
     }
     assertThat(env.program(compile("t")).eval(vars).getVal()).isInstanceOf(Err.class);
+  }
+
+  @Test
+  void emptySortedMapsAcceptKeysOfEveryType() {
+    Env mapEnv =
+        newEnv(
+            optionals(),
+            declarations(
+                Decls.newVar("byName", Decls.newMapType(Decls.String, Decls.String)),
+                Decls.newVar("byId", Decls.newMapType(Decls.Int, Decls.String)),
+                Decls.newVar("any", Decls.Dyn)));
+    Map<String, Object> vars =
+        Map.of("byName", new TreeMap<>(), "byId", new TreeMap<>(), "any", new TreeMap<>());
+    for (String expression :
+        List.of(
+            "!('env' in byName)",
+            "!has(byName.env)",
+            "!(1 in byId)",
+            "[1].all(k, !(k in byId))",
+            "!byId[?1].hasValue()",
+            "!(true in any)",
+            "byId == {}")) {
+      Ast ast = compile(mapEnv, expression);
+      for (EvalOption[] options : new EvalOption[][] {{}, {OptOptimize}, {OptDisableNativeEval}}) {
+        assertThat(mapEnv.program(ast, evalOptions(options)).eval(vars).getVal())
+            .as("%s with %s", expression, Arrays.toString(options))
+            .isSameAs(True);
+      }
+    }
   }
 
   @Test
