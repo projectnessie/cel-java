@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.IterableT;
 import org.projectnessie.cel.common.types.IteratorT;
@@ -39,6 +40,7 @@ import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Mapper;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** Package-private established fold nodes. */
 final class EvalMapFold extends AbstractEval implements Coster {
@@ -69,6 +71,7 @@ final class EvalMapFold extends AbstractEval implements Coster {
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
+    var controller = ActivationControls.controller(ctx);
     Val foldRange = iterRange.eval(ctx);
     if (!foldRange.type().hasTrait(Trait.IterableType)) {
       return valOrErr(
@@ -90,6 +93,7 @@ final class EvalMapFold extends AbstractEval implements Coster {
     var isLister = foldRange instanceof Lister;
     var mapper = (foldRange instanceof Mapper m) ? m : null;
     while (it.hasNext() == True) {
+      controller.checkpoint(Phase.EVALUATE);
       Val next = it.next();
       Val key;
       Activation loopCtx = iterCtx;
@@ -136,7 +140,12 @@ final class EvalMapFold extends AbstractEval implements Coster {
     if (foldRange.type().hasTrait(Trait.SizerType)) {
       int size = ((Sizer) foldRange).nativeSize();
       if (size > 0) {
+        if (filter != null) {
+          size = Math.min(size, EvalListFold.MAX_FILTER_CAPACITY);
+        }
         long capacity = size * 4L / 3 + 1;
+        // The hash table; it is allocated for the first entry.
+        OperationCheckpoints.beforeAllocation(4L * capacity);
         return capacity <= Integer.MAX_VALUE ? (int) capacity : Integer.MAX_VALUE;
       }
     }
@@ -226,6 +235,7 @@ final class EvalExhaustiveFold extends AbstractEval implements Coster {
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
+    var controller = ActivationControls.controller(ctx);
     Val foldRange = iterRange.eval(ctx);
     if (!foldRange.type().hasTrait(Trait.IterableType)) {
       return valOrErr(
@@ -250,6 +260,7 @@ final class EvalExhaustiveFold extends AbstractEval implements Coster {
     var mapper = (foldRange instanceof Mapper m) ? m : null;
     long index = 0L;
     while (it.hasNext() == True) {
+      controller.checkpoint(Phase.EVALUATE);
       // Modify the iter var in the fold activation.
       Val next = it.next();
       Activation loopCtx = iterCtx;
@@ -354,6 +365,7 @@ final class EvalExhaustiveListFold extends AbstractEval implements Coster {
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
+    var controller = ActivationControls.controller(ctx);
     Val foldRange = fold.iterRange.eval(ctx);
     if (!foldRange.type().hasTrait(Trait.IterableType)) {
       return valOrErr(
@@ -374,6 +386,7 @@ final class EvalExhaustiveListFold extends AbstractEval implements Coster {
     IteratorT it = ((IterableT) foldRange).iterator();
     long index = 0L;
     while (it.hasNext() == True) {
+      controller.checkpoint(Phase.EVALUATE);
       Val next = it.next();
       Activation loopCtx = iterCtx;
       if (iterCtx2 != null) {
@@ -439,6 +452,7 @@ final class EvalExhaustiveMapFold extends AbstractEval implements Coster {
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
+    var controller = ActivationControls.controller(ctx);
     Val foldRange = fold.iterRange.eval(ctx);
     if (!foldRange.type().hasTrait(Trait.IterableType)) {
       return valOrErr(
@@ -459,6 +473,7 @@ final class EvalExhaustiveMapFold extends AbstractEval implements Coster {
     IteratorT it = ((IterableT) foldRange).iterator();
     long index = 0L;
     while (it.hasNext() == True) {
+      controller.checkpoint(Phase.EVALUATE);
       Val next = it.next();
       Val key;
       Activation loopCtx = iterCtx;

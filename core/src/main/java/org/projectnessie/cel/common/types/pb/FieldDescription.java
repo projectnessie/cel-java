@@ -51,6 +51,7 @@ import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** FieldDescription holds metadata related to fields declared within a type. */
 public final class FieldDescription extends Description {
@@ -524,7 +525,9 @@ public final class FieldDescription extends Description {
         Map<Object, Object> map = new HashMap<>(lst.size() * 4 / 3 + 1);
         FieldDescriptor keyDesc = desc.getMessageType().findFieldByNumber(1);
         FieldDescriptor valueDesc = desc.getMessageType().findFieldByNumber(2);
+        var controller = OperationCheckpoints.currentController();
         for (Object e : lst) {
+          controller.checkpoint();
           Object key;
           Object value;
           if (e instanceof MapEntry) {
@@ -650,13 +653,14 @@ public final class FieldDescription extends Description {
     public <T> T toNative(TypeAdapter conversionAdapter, Class<T> typeDesc) {
       if (typeDesc == Map.class) {
         Map<Object, Object> converted = new LinkedHashMap<>();
-        toJavaMap()
-            .forEach(
-                (key, value) ->
-                    converted.put(
-                        conversionAdapter.valueToNative(adapter.nativeToValue(key), Object.class),
-                        conversionAdapter.valueToNative(
-                            adapter.nativeToValue(value), Object.class)));
+        var controller = OperationCheckpoints.currentController();
+        for (Map.Entry<Object, Object> entry : toJavaMap().entrySet()) {
+          controller.checkpoint();
+          converted.put(
+              conversionAdapter.valueToNative(adapter.nativeToValue(entry.getKey()), Object.class),
+              conversionAdapter.valueToNative(
+                  adapter.nativeToValue(entry.getValue()), Object.class));
+        }
         return (T) converted;
       }
       return conversionAdapter.valueToNative(
@@ -688,7 +692,9 @@ public final class FieldDescription extends Description {
         if (nativeSize() != protoOther.nativeSize()) {
           return False;
         }
+        var controller = OperationCheckpoints.currentController();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
+          controller.checkpoint();
           Object key = entry.getKey();
           Object otherRawValue = protoOther.map.get(key);
           if (otherRawValue == null && !protoOther.map.containsKey(key)) {
@@ -843,7 +849,9 @@ public final class FieldDescription extends Description {
         index = indexedEntries;
         if (index == null) {
           index = new HashMap<>(entryCount() * 4 / 3 + 1);
+          var controller = OperationCheckpoints.currentController();
           for (Object entry : allEntries()) {
+            controller.checkpoint();
             Val key = adapter.nativeToValue(nativeEntryKey(entry));
             Val value = adapter.nativeToValue(nativeEntryValue(entry));
             index.put(key, value);
@@ -859,7 +867,9 @@ public final class FieldDescription extends Description {
         return new LinkedHashMap<>(canonicalEntries());
       }
       Map<Object, Object> javaMap = new LinkedHashMap<>(map.size() * 4 / 3 + 1);
+      var controller = OperationCheckpoints.currentController();
       for (Object entry : allEntries()) {
+        controller.checkpoint();
         javaMap.put(nativeEntryKey(entry), nativeEntryValue(entry));
       }
       return javaMap;

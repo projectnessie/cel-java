@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
@@ -29,6 +30,7 @@ import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.Util;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.interpreter.functions.BinaryOp;
 import org.projectnessie.cel.interpreter.functions.FunctionOp;
 import org.projectnessie.cel.interpreter.functions.QuaternaryOp;
@@ -45,6 +47,9 @@ public final class Guards {
       try {
         return StringT.stringOf(func.apply(((String) lhs.value()), getIntValue((IntT) rhs)));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -60,6 +65,9 @@ public final class Guards {
                 (getIntValue((IntT) values[1])),
                 (getIntValue((IntT) values[2]))));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -73,6 +81,9 @@ public final class Guards {
             func.apply(
                 (String) first.value(), getIntValue((IntT) second), getIntValue((IntT) third)));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -83,6 +94,9 @@ public final class Guards {
       try {
         return IntT.intOf(func.apply(((String) lhs.value()), ((String) rhs.value())));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -98,6 +112,9 @@ public final class Guards {
                 ((String) values[1].value()),
                 (getIntValue((IntT) values[2]))));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -110,6 +127,9 @@ public final class Guards {
         return IntT.intOf(
             func.apply((String) first.value(), (String) second.value(), getIntValue((IntT) third)));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -120,6 +140,9 @@ public final class Guards {
       try {
         return ListT.newStringArrayList(func.apply(((String) lhs.value()), ((String) rhs.value())));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -135,6 +158,9 @@ public final class Guards {
                 ((String) values[1].value()),
                 getIntValue((IntT) values[2])));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -147,6 +173,9 @@ public final class Guards {
         return ListT.newStringArrayList(
             func.apply((String) first.value(), (String) second.value(), getIntValue((IntT) third)));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -161,6 +190,9 @@ public final class Guards {
                 ((String) values[1].value()),
                 ((String) values[2].value())));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -173,6 +205,9 @@ public final class Guards {
         return StringT.stringOf(
             func.apply((String) first.value(), (String) second.value(), (String) third.value()));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -189,6 +224,9 @@ public final class Guards {
                 ((String) values[2].value()),
                 getIntValue((IntT) values[3])));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -205,6 +243,9 @@ public final class Guards {
                 (String) third.value(),
                 getIntValue((IntT) fourth)));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -215,6 +256,9 @@ public final class Guards {
       try {
         return StringT.stringOf(func.apply(((String) val.value())));
       } catch (RuntimeException e) {
+        if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
         return Err.newErr(e, "%s", e.getMessage());
       }
     };
@@ -237,7 +281,9 @@ public final class Guards {
       // Val.value() returns an array for some lists and a java.util.List for others.
       List<String> strings = new ArrayList<>();
       IteratorT elements = ((Lister) list).iterator();
+      var controller = OperationCheckpoints.currentController();
       while (elements.hasNext() == BoolT.True) {
+        controller.checkpoint();
         Val element = elements.next();
         if (Util.isUnknownOrError(element)) {
           return element;
@@ -248,6 +294,8 @@ public final class Guards {
         strings.add((String) element.value());
       }
       return StringT.stringOf(func.apply(strings.toArray(new String[0])));
+    } catch (OperationAbortedException e) {
+      throw e;
     } catch (RuntimeException e) {
       return Err.newErr(e, "%s", e.getMessage());
     }

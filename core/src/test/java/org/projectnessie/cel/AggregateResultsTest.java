@@ -35,6 +35,7 @@ import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.HashMap;
@@ -56,6 +57,8 @@ import org.projectnessie.cel.common.types.ref.Val;
  */
 class AggregateResultsTest {
   private static final Type LISTS = newListType(newListType(Int));
+  private static final ResourceLimits LIMITS =
+      ResourceLimits.newBuilder().elapsedTimeLimit(Duration.ofDays(1)).build();
   private static final Type MESSAGE = newObjectType(TestAllTypes.getDescriptor().getFullName());
 
   static Stream<Arguments> protobufMaps() {
@@ -253,6 +256,12 @@ class AggregateResultsTest {
         }) {
       Program program = env.program(checked.getAst(), evalOptions(options));
       assertValue(program.eval(input).getVal(), expected, expression, exact, options);
+      assertValue(
+          program.evalCancelable(input, LIMITS).eval().getVal(),
+          expected,
+          expression,
+          exact,
+          options);
     }
   }
 

@@ -70,6 +70,7 @@ import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.UintT;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /**
  * Standard conversion helpers for {@link TypeAdapter} implementations.
@@ -196,7 +197,7 @@ public final class TypeAdapterSupport {
       return newGenericList(a, (List<?>) value);
     }
     if (value instanceof Collection) {
-      return newGenericArrayList(a, ((Collection<?>) value).toArray());
+      return newGenericArrayList(a, toArray((Collection<?>) value));
     }
     if (value instanceof Optional<?> optional) {
       return optional.map(a::nativeToValue).orElse(NullT.NullValue);
@@ -279,12 +280,19 @@ public final class TypeAdapterSupport {
       return newGenericList(elementAdapter, values);
     }
     if (value instanceof Collection<?> values) {
-      return newGenericArrayList(elementAdapter, values.toArray());
+      return newGenericArrayList(elementAdapter, toArray(values));
     }
     return incompatible(value, checkedType);
   }
 
+  private static Object[] toArray(Collection<?> values) {
+    OperationCheckpoints.beforeAllocation(4L * values.size());
+    return values.toArray();
+  }
+
   private static ULong[] unsignedValues(long[] values) {
+    // A reference and an object for each element
+    OperationCheckpoints.beforeAllocation(20L * values.length);
     ULong[] unsigned = new ULong[values.length];
     for (int i = 0; i < values.length; i++) {
       unsigned[i] = ULong.valueOf(values[i]);

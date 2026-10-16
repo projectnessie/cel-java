@@ -94,6 +94,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -115,6 +116,7 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /**
  * CEL type registry and value adapter for generated and dynamic Protocol Buffer messages.
@@ -509,7 +511,9 @@ public class ProtoTypeRegistry
           } else if (pbDesc.getJavaType() == JavaType.MESSAGE) {
             if (value instanceof List<?> elements) {
               List<Object> converted = new ArrayList<>(elements.size());
+              var controller = OperationCheckpoints.currentController();
               for (Object element : elements) {
+                controller.checkpoint();
                 converted.add(withFieldDescriptor(element, pbDesc));
               }
               value = converted;
@@ -520,6 +524,8 @@ public class ProtoTypeRegistry
         }
 
         builder.setField(pbDesc, value);
+      } catch (OperationAbortedException e) {
+        throw e;
       } catch (RuntimeException e) {
         return newErr(e, "invalid value for field '%s': %s", name, e.getMessage());
       }
@@ -556,7 +562,9 @@ public class ProtoTypeRegistry
     Class<?> elementType = messageNativeType(fieldDesc);
     int size = value.nativeSize();
     List<Object> converted = new ArrayList<>(size);
+    var controller = OperationCheckpoints.currentController();
     for (IteratorT it = value.iterator(); it.hasNext() == True; ) {
+      controller.checkpoint();
       Val element = it.next();
       if (element == NullT.NullValue && isNullPrunedMessageField(fieldDesc)) {
         continue;
@@ -582,6 +590,7 @@ public class ProtoTypeRegistry
         || Db.isBuiltIn(type.getFile())) {
       return value;
     }
+    OperationCheckpoints.beforeAllocation(message.getSerializedSize());
     try {
       return DynamicMessage.newBuilder(type)
           .mergeFrom(message.toByteString(), pbdb.extensionRegistry())
@@ -646,7 +655,9 @@ public class ProtoTypeRegistry
     List<MapEntry<?, ?>> entries = new ArrayList<>(value.nativeSize());
 
     IteratorT iterator = value.iterator();
+    var controller = OperationCheckpoints.currentController();
     while (iterator.hasNext() == True) {
+      controller.checkpoint();
       Val key = iterator.next();
       Val mapValue = value.find(key);
       if (mapValue == NullT.NullValue && isNullPrunedMessageField(valueType)) {
@@ -724,7 +735,9 @@ public class ProtoTypeRegistry
     WireFormat.FieldType valueFieldType = WireFormat.FieldType.valueOf(valueType.getType().name());
     if (value instanceof Map) {
       List newList = new ArrayList();
+      var controller = OperationCheckpoints.currentController();
       for (Map.Entry e : ((Map<?, ?>) value).entrySet()) {
+        controller.checkpoint();
         Object v = e.getValue();
         Object k = e.getKey();
 
@@ -767,7 +780,9 @@ public class ProtoTypeRegistry
       value = enumValue(enumType, value);
     } else if (value instanceof List list) {
       List newList = new ArrayList(list.size());
+      var controller = OperationCheckpoints.currentController();
       for (Object o : list) {
+        controller.checkpoint();
         newList.add(enumValue(enumType, o));
       }
       value = newList;

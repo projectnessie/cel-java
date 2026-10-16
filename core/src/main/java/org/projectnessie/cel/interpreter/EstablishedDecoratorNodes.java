@@ -25,6 +25,7 @@ import static org.projectnessie.cel.interpreter.Interpretable.calExhaustiveBinar
 
 import java.util.Objects;
 import java.util.Set;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -443,6 +444,8 @@ final class EvalExhaustiveConditional extends AbstractEval implements Coster {
   private Val evalBranch(Attribute branch, org.projectnessie.cel.interpreter.Activation ctx) {
     try {
       return adapter.nativeToValue(branch.resolve(ctx));
+    } catch (OperationAbortedException e) {
+      throw e;
     } catch (Exception e) {
       return newErr(e, e.toString());
     }

@@ -27,6 +27,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import org.projectnessie.cel.internal.OperationCheckpoints;
+import org.projectnessie.cel.internal.OperationController;
 
 /**
  * Compares Protobuf messages as the CEL language definition requires. Unlike {@link
@@ -40,6 +42,7 @@ final class MessageEquality {
   /** Knows the types of messages in {@code Any} fields, can be {@code null}. */
   private final Db db;
 
+  private final OperationController controller = OperationCheckpoints.currentController();
   private int anyDepth;
 
   private MessageEquality(Db db) {
@@ -51,6 +54,7 @@ final class MessageEquality {
   }
 
   private boolean messagesEqual(Message left, Message right) {
+    controller.checkpoint();
     if (left.getDescriptorForType() != right.getDescriptorForType()
         && !left.getDescriptorForType()
             .getFullName()
@@ -112,6 +116,7 @@ final class MessageEquality {
       }
       Iterator<?> rightIterator = rightList.iterator();
       for (Object leftElement : leftList) {
+        controller.checkpoint();
         if (!valuesEqual(leftField, leftElement, rightIterator.next())) {
           return false;
         }
@@ -128,6 +133,7 @@ final class MessageEquality {
       return false;
     }
     for (Map.Entry<Object, Message> leftEntry : leftEntries.entrySet()) {
+      controller.checkpoint();
       Message rightEntry = rightEntries.get(leftEntry.getKey());
       if (rightEntry == null
           || !valuesEqual(
@@ -140,9 +146,10 @@ final class MessageEquality {
     return true;
   }
 
-  private static Map<Object, Message> entriesByKey(List<?> entries) {
+  private Map<Object, Message> entriesByKey(List<?> entries) {
     Map<Object, Message> byKey = new HashMap<>(entries.size() * 4 / 3 + 1);
     for (Object entry : entries) {
+      controller.checkpoint();
       byKey.put(entryValue((Message) entry, 1), (Message) entry);
     }
     return byKey;

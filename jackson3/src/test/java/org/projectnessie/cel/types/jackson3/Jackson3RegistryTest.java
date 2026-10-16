@@ -44,6 +44,8 @@ import org.projectnessie.cel.Env;
 import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.EvalOption;
 import org.projectnessie.cel.Library;
+import org.projectnessie.cel.OperationAbortedException;
+import org.projectnessie.cel.Program;
 import org.projectnessie.cel.ProgramOption;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.BoolT;
@@ -396,6 +398,47 @@ class Jackson3RegistryTest {
     }
   }
 
+  @Test
+  void abortsAndJvmErrorsInsideGettersAreNotErrors() {
+    for (TypeRegistry registry : registries()) {
+      Env env =
+          Env.newCustomEnv(
+              registry,
+              List.of(
+                  Library.StdLib(),
+                  EnvOption.types(FailingGetters.class),
+                  EnvOption.declarations(
+                      Decls.newVar("x", Decls.newObjectType(FailingGetters.class.getName())))));
+      for (EvalOption option :
+          List.of(
+              EvalOption.OptOptimize, EvalOption.OptDisableNativeEval, EvalOption.OptTrackState)) {
+        for (String expression :
+            List.of("x.aborted || true", "[x].exists(y, y.aborted) || true", "dyn(x).aborted")) {
+          Program program =
+              env.program(env.compile(expression).getAst(), ProgramOption.evalOptions(option));
+          assertThatThrownBy(() -> program.eval(Map.of("x", new FailingGetters())))
+              .as("%s with %s", expression, option)
+              .isInstanceOf(OperationAbortedException.class);
+        }
+        Program program =
+            env.program(
+                env.compile("x.assertion || true").getAst(), ProgramOption.evalOptions(option));
+        assertThatThrownBy(() -> program.eval(Map.of("x", new FailingGetters())))
+            .as("%s", option)
+            .isInstanceOf(AssertionError.class)
+            .hasMessage("failed");
+        // Other exceptions are CEL errors.
+        assertThat(
+                env.program(
+                        env.compile("x.exception || true").getAst(),
+                        ProgramOption.evalOptions(option))
+                    .eval(Map.of("x", new FailingGetters()))
+                    .getVal())
+            .isEqualTo(BoolT.True);
+      }
+    }
+  }
+
   private static List<TypeRegistry> registries() {
     return List.of(Jackson3Registry.newRegistry(), Jackson3Registry.newExactAggregateRegistry());
   }
@@ -451,6 +494,23 @@ class Jackson3RegistryTest {
     @JsonProperty("same")
     public String getTwo() {
       return "2";
+    }
+  }
+
+  public static final class FailingGetters {
+    public boolean isAborted() {
+      Env env = Env.newEnv();
+      var evaluation = env.program(env.compile("true").getAst()).evalCancelable(Map.of());
+      evaluation.cancel();
+      return evaluation.eval().getVal() == BoolT.True;
+    }
+
+    public boolean isAssertion() {
+      throw new AssertionError("failed");
+    }
+
+    public boolean isException() {
+      throw new IllegalStateException("failed");
     }
   }
 }

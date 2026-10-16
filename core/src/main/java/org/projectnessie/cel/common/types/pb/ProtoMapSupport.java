@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 final class ProtoMapSupport {
   private ProtoMapSupport() {}
@@ -29,7 +30,9 @@ final class ProtoMapSupport {
   static Map<Object, Object> canonicalMap(
       List<?> entries, FieldDescriptor keyDescriptor, FieldDescriptor valueDescriptor) {
     Map<Object, Object> result = new LinkedHashMap<>(entries.size() * 4 / 3 + 1);
+    var controller = OperationCheckpoints.currentController();
     for (Object entry : entries) {
+      controller.checkpoint();
       Object key = key(entry, keyDescriptor);
       result.remove(key);
       result.put(key, value(entry, valueDescriptor));

@@ -27,6 +27,7 @@ import static org.projectnessie.cel.interpreter.Interpretable.sumOfCost;
 
 import java.util.Arrays;
 import java.util.Objects;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -65,6 +66,8 @@ final class EvalTestOnly implements Interpretable, Coster {
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
     try {
       return testField(ctx);
+    } catch (OperationAbortedException e) {
+      throw e;
     } catch (Exception e) {
       return newErr(e, e.toString());
     }

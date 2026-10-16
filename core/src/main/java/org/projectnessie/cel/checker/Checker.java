@@ -54,6 +54,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.checker.Mapping.TypeSizeException;
 import org.projectnessie.cel.checker.Types.Kind;
 import org.projectnessie.cel.common.Location;
@@ -62,6 +63,8 @@ import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import org.projectnessie.cel.internal.OperationCheckpoints;
+import org.projectnessie.cel.internal.OperationController;
 import org.projectnessie.cel.parser.Parser.ParseResult;
 
 public final class Checker {
@@ -73,6 +76,7 @@ public final class Checker {
   private final Mapping mappings;
   private int freeTypeVarCounter;
   private final SourceInfo sourceInfo;
+  private final OperationController controller;
   private final Map<Long, Type> types = new HashMap<>();
   private final Map<Long, Reference> references = new HashMap<>();
   private final Map<String, FieldType> fieldTypes = new HashMap<>();
@@ -91,6 +95,7 @@ public final class Checker {
     this.mappings = mappings;
     this.freeTypeVarCounter = freeTypeVarCounter;
     this.sourceInfo = sourceInfo;
+    this.controller = OperationCheckpoints.currentController();
   }
 
   public static final class CheckResult {
@@ -159,6 +164,7 @@ public final class Checker {
     Map<Type, Type> substituted = new IdentityHashMap<>();
     types.forEach(
         (id, type) -> {
+          controller.checkpoint(Phase.CHECK);
           currentId = id;
           Type finalType = substituted.get(type);
           if (finalType == null) {
@@ -170,6 +176,7 @@ public final class Checker {
   }
 
   void check(Expr.Builder e) {
+    controller.checkpoint(Phase.CHECK);
     long parentId = currentId;
     currentId = e.getId();
     checkExpr(e);

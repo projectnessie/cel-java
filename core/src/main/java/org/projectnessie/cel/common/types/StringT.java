@@ -48,6 +48,7 @@ import org.projectnessie.cel.common.types.traits.Matcher;
 import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** String type implementation which supports addition, comparison, matching, and size functions. */
 public final class StringT extends BaseVal implements Adder, Comparer, Matcher, Receiver, Sizer {
@@ -91,6 +92,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     if (!(other instanceof StringT o)) {
       return noSuchOverload(this, "add", other);
     }
+    OperationCheckpoints.beforeConcat(s, o.s);
     return new StringT(s + o.s);
   }
 
@@ -102,6 +104,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       return (T) s;
     }
     if (typeDesc == byte[].class) {
+      OperationCheckpoints.beforeAllocation(s.length());
       return (T) s.getBytes(StandardCharsets.UTF_8);
     }
     if (typeDesc == Any.class) {
@@ -124,6 +127,9 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
   /** ConvertToType implements ref.Val.ConvertToType. */
   @Override
   public Val convertToType(Type typeVal) {
+    if (typeVal.typeEnum() == TypeEnum.Bytes) {
+      OperationCheckpoints.beforeAllocation(s.length());
+    }
     try {
       switch (typeVal.typeEnum()) {
         case Int:
@@ -161,8 +167,11 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       }
       return newTypeConversionError(StringType, typeVal);
     } catch (Exception e) {
+      String failure = e.toString();
+      // The failure usually contains the value.
+      OperationCheckpoints.beforeAllocation(failure.length());
       return newErr(
-          e, "error during type conversion from '%s' to %s: %s", StringType, typeVal, e.toString());
+          e, "error during type conversion from '%s' to %s: %s", StringType, typeVal, failure);
     }
   }
 

@@ -16,10 +16,10 @@
 
 INCLUDE "cel-lexer.ccc"
 
-Start : Expr! <EOF>! ;
+Start : { resourceCheckpoint(); } Expr! <EOF>! ;
 
 Expr :
-  { enterExpr(); }
+  { resourceCheckpoint(); enterExpr(); }
   ConditionalOr
   [<QUESTIONMARK> ConditionalOr <COLON> Expr]
   { leaveExpr(); }
@@ -46,12 +46,13 @@ Multiplicative :
   ;
 
 Unary :
-  [(<EXCLAM>)+ | (<MINUS>)+] Member
+  [({ resourceCheckpoint(); } <EXCLAM>)+ | ({ resourceCheckpoint(); } <MINUS>)+] Member
   ;
 
 Member :
   Primary
   (
+    { resourceCheckpoint(); }
     <DOT> [<QUESTIONMARK>] Field [<LPAREN> (<RPAREN> | ExprList <RPAREN>)]
   | <LBRACKET> [<QUESTIONMARK>] Expr <RBRACKET>
   | <LBRACE> [FieldInitializerList] [<COMMA>] <RBRACE>
@@ -67,15 +68,16 @@ Primary :
   ;
 
 ExprList :
-  Expr (<COMMA> =>|+1 Expr)*!
+  Expr ({ resourceCheckpoint(); } <COMMA> =>|+1 Expr)*!
   ;
 
 ListInitializerList :
-  [<QUESTIONMARK>] Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Expr)*!
+  [<QUESTIONMARK>] Expr ({ resourceCheckpoint(); } <COMMA> =>|+1 [<QUESTIONMARK>] Expr)*!
   ;
 
 FieldInitializerList :
-  [<QUESTIONMARK>] Field <COLON> Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Field <COLON> Expr)*!
+  [<QUESTIONMARK>] Field <COLON> Expr
+  ({ resourceCheckpoint(); } <COMMA> =>|+1 [<QUESTIONMARK>] Field <COLON> Expr)*!
   ;
 
 Field :
@@ -84,7 +86,8 @@ Field :
   ;
 
 MapInitializerList :
-  [<QUESTIONMARK>] Expr <COLON> Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Expr <COLON> Expr)*!
+  [<QUESTIONMARK>] Expr <COLON> Expr
+  ({ resourceCheckpoint(); } <COMMA> =>|+1 [<QUESTIONMARK>] Expr <COLON> Expr)*!
   ;
 
 ConstantLiteral :

@@ -18,6 +18,7 @@ package org.projectnessie.cel.types.jackson3;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
+import java.lang.reflect.InvocationTargetException;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.Collection;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.TypeT;
@@ -206,7 +208,7 @@ final class JacksonTypeDescription implements TypeDescription {
         try {
           return beanPropertyWriter.get(containedObject(target));
         } catch (Exception e) {
-          throw new RuntimeException(e);
+          throw getterFailure(e);
         }
       };
     }
@@ -216,6 +218,24 @@ final class JacksonTypeDescription implements TypeDescription {
               "Unknown property-writer '%s' for property '%s'",
               propertyWriter.getClass().getName(), property));
     };
+  }
+
+  /**
+   * Wraps the exception of a getter, which evaluation reports as a CEL error. An aborted operation
+   * and a JVM error are thrown unchanged, because an expression must not hide them.
+   */
+  private static RuntimeException getterFailure(Throwable failure) {
+    Throwable cause =
+        failure instanceof InvocationTargetException && failure.getCause() != null
+            ? failure.getCause()
+            : failure;
+    if (cause instanceof OperationAbortedException aborted) {
+      throw aborted;
+    }
+    if (cause instanceof Error error) {
+      throw error;
+    }
+    return new RuntimeException(failure);
   }
 
   /**

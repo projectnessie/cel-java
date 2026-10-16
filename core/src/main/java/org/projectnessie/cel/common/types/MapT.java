@@ -31,6 +31,7 @@ import com.google.protobuf.Value;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.common.types.ref.BaseVal;
 import org.projectnessie.cel.common.types.ref.Type;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
@@ -41,6 +42,7 @@ import org.projectnessie.cel.common.types.traits.Indexer;
 import org.projectnessie.cel.common.types.traits.Mapper;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /**
  * Base class and factories for CEL map values.
@@ -101,7 +103,9 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
     }
 
     Map<Val, Object> newMap = new HashMap<>(value.size() * 4 / 3 + 1);
+    var controller = OperationCheckpoints.currentController();
     for (Map.Entry<?, ?> entry : value.entrySet()) {
+      controller.checkpoint();
       Val k = adapter.nativeToValue(entry.getKey());
       if (k.type().typeEnum() == TypeEnum.Null) {
         return newErr("unsupported key type");
@@ -124,7 +128,9 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
   public static Val newCheckedMap(
       TypeAdapter keyAdapter, TypeAdapter valueAdapter, Map<?, ?> value) {
     Map<Val, Object> newMap = new HashMap<>(value.size() * 4 / 3 + 1);
+    var controller = OperationCheckpoints.currentController();
     for (Map.Entry<?, ?> entry : value.entrySet()) {
+      controller.checkpoint();
       Val key = keyAdapter.nativeToValue(entry.getKey());
       if (key instanceof Err) {
         return key;
@@ -166,8 +172,10 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
     }
 
     Iterable<?> entries = mapEntries();
+    var controller = OperationCheckpoints.currentController();
     if (entries != null) {
       for (Object entry : entries) {
+        controller.checkpoint(Phase.EVALUATE);
         Val key = mapEntryKey(entry);
         Val value = mapEntryValue(entry);
         Val oVal = o.find(key);
@@ -184,6 +192,7 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
 
     IteratorT myIter = iterator();
     while (myIter.hasNext() == True) {
+      controller.checkpoint(Phase.EVALUATE);
       Val key = myIter.next();
 
       Val val = get(key);
@@ -256,8 +265,10 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
   public int hashCode() {
     int hash = 0;
     Iterable<?> entries = mapEntries();
+    var controller = OperationCheckpoints.currentController();
     if (entries != null) {
       for (Object entry : entries) {
+        controller.checkpoint();
         Val key = mapEntryKey(entry);
         Val value = mapEntryValue(entry);
         hash += key.hashCode() ^ (value != null ? value.hashCode() : 0);
@@ -267,6 +278,7 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
 
     IteratorT keys = iterator();
     while (keys.hasNext() == True) {
+      controller.checkpoint();
       Val key = keys.next();
       Val value = find(key);
       hash += key.hashCode() ^ (value != null ? value.hashCode() : 0);
@@ -323,23 +335,29 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
 
     private Struct toPbStruct(TypeAdapter adapter) {
       Struct.Builder struct = Struct.newBuilder();
-      map.forEach(
-          (k, v) -> {
-            if (k.type().typeEnum() != TypeEnum.String) {
-              throw new IllegalArgumentException("bad key type");
-            }
-            struct.putFields(
-                adapter.valueToNative(k, String.class), adapter.valueToNative(v, Value.class));
-          });
+      var controller = OperationCheckpoints.currentController();
+      for (Map.Entry<Val, Val> entry : map.entrySet()) {
+        controller.checkpoint();
+        Val key = entry.getKey();
+        if (key.type().typeEnum() != TypeEnum.String) {
+          throw new IllegalArgumentException("bad key type");
+        }
+        struct.putFields(
+            adapter.valueToNative(key, String.class),
+            adapter.valueToNative(entry.getValue(), Value.class));
+      }
       return struct.build();
     }
 
     private Map<Object, Object> toJavaMap(TypeAdapter adapter) {
       Map<Object, Object> r = new HashMap<>();
-      map.forEach(
-          (k, v) ->
-              r.put(
-                  adapter.valueToNative(k, Object.class), adapter.valueToNative(v, Object.class)));
+      var controller = OperationCheckpoints.currentController();
+      for (Map.Entry<Val, Val> entry : map.entrySet()) {
+        controller.checkpoint();
+        r.put(
+            adapter.valueToNative(entry.getKey(), Object.class),
+            adapter.valueToNative(entry.getValue(), Object.class));
+      }
       return r;
     }
 
@@ -368,7 +386,11 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
     public Object value() {
       // TODO this is expensive :(
       Map<Object, Object> rawMap = new HashMap<>();
-      map.forEach((k, v) -> rawMap.put(k.value(), v.value()));
+      var controller = OperationCheckpoints.currentController();
+      for (Map.Entry<Val, Val> entry : map.entrySet()) {
+        controller.checkpoint();
+        rawMap.put(entry.getKey().value(), entry.getValue().value());
+      }
       return rawMap;
     }
 
@@ -465,7 +487,9 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
         if (map.size() != nativeOther.map.size()) {
           return False;
         }
+        var controller = OperationCheckpoints.currentController();
         for (Map.Entry<Val, Object> entry : map.entrySet()) {
+          controller.checkpoint();
           Object otherRawValue = nativeOther.map.get(entry.getKey());
           if (otherRawValue == null && !nativeOther.map.containsKey(entry.getKey())) {
             return False;
@@ -486,8 +510,11 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
     @Override
     public Object value() {
       Map<Object, Object> nativeMap = new HashMap<>(map.size() * 4 / 3 + 1);
-      map.forEach(
-          (key, rawValue) -> nativeMap.put(key.value(), adapter.nativeToValue(rawValue).value()));
+      var controller = OperationCheckpoints.currentController();
+      for (Map.Entry<Val, Object> entry : map.entrySet()) {
+        controller.checkpoint();
+        nativeMap.put(entry.getKey().value(), adapter.nativeToValue(entry.getValue()).value());
+      }
       return nativeMap;
     }
 
@@ -538,7 +565,11 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
 
     private Map<Val, Val> adaptedMap() {
       Map<Val, Val> adapted = new HashMap<>(map.size() * 4 / 3 + 1);
-      map.forEach((key, rawValue) -> adapted.put(key, adapter.nativeToValue(rawValue)));
+      var controller = OperationCheckpoints.currentController();
+      for (Map.Entry<Val, Object> entry : map.entrySet()) {
+        controller.checkpoint();
+        adapted.put(entry.getKey(), adapter.nativeToValue(entry.getValue()));
+      }
       return adapted;
     }
 
