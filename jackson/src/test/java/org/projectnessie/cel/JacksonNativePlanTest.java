@@ -23,7 +23,10 @@ import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EnvOption.types;
 import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
 import static org.projectnessie.cel.ProgramOption.evalOptions;
+import static org.projectnessie.cel.common.types.IntT.intOf;
+import static org.projectnessie.cel.common.types.StringT.stringOf;
 
+import java.nio.charset.StandardCharsets;
 import java.util.AbstractMap;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.ULong;
+import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
@@ -44,6 +48,10 @@ import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.types.jackson.JacksonRegistry;
+import org.projectnessie.cel.types.jackson.types.AnEnum;
+import org.projectnessie.cel.types.jackson.types.ArrayObject;
+import org.projectnessie.cel.types.jackson.types.CollectionsObject;
+import org.projectnessie.cel.types.jackson.types.InnerType;
 
 class JacksonNativePlanTest {
 
@@ -171,6 +179,58 @@ class JacksonNativePlanTest {
     assertThat(result.booleanValue()).isTrue();
     assertThat(input.numbersReadCount()).isEqualTo(2);
     assertThat(input.optionalNumbersReadCount()).isEqualTo(2);
+  }
+
+  @Test
+  void exactRegistryMaterializesCanonicalArrayFieldsInBothModes() {
+    TypeRegistry registry = JacksonRegistry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(ArrayObject.class),
+            declarations(Decls.newVar("input", Decls.newObjectType(ArrayObject.class.getName()))));
+    Ast ast =
+        compile(
+            env,
+            "input.ints == [1, 2]"
+                + " && input.longs[0] == 3"
+                + " && input.doubles[0] == 4.5"
+                + " && input.strings[0] == 'string'"
+                + " && input.boxedInts[0] == 5"
+                + " && input.uints[0] == 6u"
+                + " && input.objects[0].intProp == 7"
+                + " && input.dynamic[0] == 'dynamic'"
+                + " && input.nestedInts[0][1] == 9"
+                + " && input.nestedBytes[0] == b'bytes'");
+
+    Val result = assertEnabledDisabledEquivalent(env, ast, Map.of("input", arrayObject()));
+
+    assertThat(result.booleanValue()).isTrue();
+  }
+
+  @Test
+  void exactRegistryRejectsEmbeddedValArraysAndAdaptsEnumArraysInBothModes() {
+    TypeRegistry registry = JacksonRegistry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(ArrayObject.class),
+            declarations(Decls.newVar("input", Decls.newObjectType(ArrayObject.class.getName()))));
+    ArrayObject input = arrayObject();
+    input.values = new Val[] {stringOf("embedded")};
+    input.enums = new AnEnum[] {AnEnum.ENUM_VALUE_2};
+
+    Val embeddedValue =
+        assertEnabledDisabledEquivalent(
+            env, compile(env, "input.values[0]"), Map.of("input", input));
+    Val enumValue =
+        assertEnabledDisabledEquivalent(
+            env, compile(env, "input.enums[0]"), Map.of("input", input));
+
+    assertThat(embeddedValue).matches(Err::isError);
+    assertThat(enumValue).isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
   }
 
   @Test
@@ -416,28 +476,36 @@ class JacksonNativePlanTest {
   }
 
   @Test
-  void exactRegistryReportsEmptyOptionalAggregateWithoutReplayingGetter() {
-    TypeRegistry registry = JacksonRegistry.newExactAggregateRegistry();
-    Env env =
-        newEnv(
-            customTypeAdapter(registry),
-            customTypeProvider(registry),
-            types(AggregateInput.class),
-            declarations(
-                Decls.newVar("input", Decls.newObjectType(AggregateInput.class.getName()))));
-    Ast ast = compile(env, "input.optionalNumbers == [5, 6]");
-    AggregateInput input =
-        new AggregateInput(
-            List.of(1L, 2L),
-            List.of(ULong.valueOf(1L)),
-            Map.of("bits", List.of(3L, 4L)),
-            Set.of("first"),
-            Optional.empty());
-
-    Val result = assertEnabledDisabledEquivalent(env, ast, Map.of("input", input));
-
-    assertThat(result).matches(Err::isError);
-    assertThat(input.optionalNumbersReadCount()).isEqualTo(2);
+  void optionalFieldsAdaptLikeTheGeneralRegistryInEveryRegistry() {
+    OptionalAggregates input = new OptionalAggregates();
+    input.optionalElements = List.of(Optional.of(1L), Optional.empty());
+    input.optionalValues = Map.of("a", Optional.of(1L), "b", Optional.empty());
+    input.emptyList = Optional.empty();
+    input.presentList = Optional.of(List.of(5L, 6L));
+    for (TypeRegistry registry :
+        List.of(JacksonRegistry.newRegistry(), JacksonRegistry.newExactAggregateRegistry())) {
+      Env env =
+          newEnv(
+              customTypeAdapter(registry),
+              customTypeProvider(registry),
+              types(OptionalAggregates.class),
+              declarations(
+                  Decls.newVar("input", Decls.newObjectType(OptionalAggregates.class.getName()))));
+      for (String expression :
+          List.of(
+              "input.optionalElements[0] == 1",
+              "input.optionalElements[1] == null",
+              "input.optionalElements.size() == 2",
+              "input.optionalValues['a'] == 1",
+              "input.optionalValues['b'] == null",
+              "input.emptyList == null",
+              "input.presentList == [5, 6]",
+              "input.presentList.all(e, e > 4)")) {
+        Val result =
+            assertEnabledDisabledEquivalent(env, compile(env, expression), Map.of("input", input));
+        assertThat(result).as("%s %s", registry, expression).isSameAs(BoolT.True);
+      }
+    }
   }
 
   @Test
@@ -486,6 +554,63 @@ class JacksonNativePlanTest {
         .isEqualTo("cel");
   }
 
+  @Test
+  void enumAggregateFieldsUseOrdinalsInEveryRegistry() {
+    String enumType = AnEnum.class.getName();
+    CollectionsObject collections = new CollectionsObject();
+    collections.anEnumStringMap = Map.of(AnEnum.ENUM_VALUE_2, "a");
+    collections.anEnumList = List.of(AnEnum.ENUM_VALUE_2, AnEnum.ENUM_VALUE_3);
+    collections.stringAnEnumMap = Map.of("a", AnEnum.ENUM_VALUE_2);
+    for (TypeRegistry registry :
+        List.of(JacksonRegistry.newRegistry(), JacksonRegistry.newExactAggregateRegistry())) {
+      Env env =
+          newEnv(
+              customTypeAdapter(registry),
+              customTypeProvider(registry),
+              types(CollectionsObject.class),
+              declarations(
+                  Decls.newVar("input", Decls.newObjectType(CollectionsObject.class.getName())),
+                  Decls.newVar("intKey", Decls.Int)));
+      for (String expression :
+          List.of(
+              "input.anEnumList[0] == 1",
+              "input.anEnumList == [1, 2]",
+              "2 in input.anEnumList",
+              "input.anEnumList.all(e, e > 0)",
+              "input.stringAnEnumMap['a'] == 1",
+              "input.stringAnEnumMap.exists(k, input.stringAnEnumMap[k] == "
+                  + enumType
+                  + ".ENUM_VALUE_2)")) {
+        Val result =
+            assertEnabledDisabledEquivalent(
+                env, compile(env, expression), Map.of("input", collections, "intKey", 1L));
+        assertThat(result).as(expression).isSameAs(BoolT.True);
+      }
+      for (long key : List.of(1L, 0L)) {
+        boolean present = key == AnEnum.ENUM_VALUE_2.ordinal();
+        Map<String, Object> activation = Map.of("input", collections, "intKey", key);
+        for (String expression :
+            List.of(
+                "input.anEnumStringMap[intKey]",
+                "input.anEnumStringMap[" + key + "]",
+                "input.anEnumStringMap[" + enumType + "." + AnEnum.values()[(int) key].name() + "]",
+                "intKey in input.anEnumStringMap",
+                "has(input.anEnumStringMap)")) {
+          Val result = assertEnabledDisabledEquivalent(env, compile(env, expression), activation);
+          if (expression.startsWith("has(")) {
+            assertThat(result.booleanValue()).as(expression).isTrue();
+          } else if (expression.contains(" in ")) {
+            assertThat(result.booleanValue()).as(expression).isEqualTo(present);
+          } else if (present) {
+            assertThat(result).as(expression).isEqualTo(stringOf("a"));
+          } else {
+            assertThat(result).as(expression).matches(Err::isError);
+          }
+        }
+      }
+    }
+  }
+
   private static Ast compile(Env env, String expression) {
     AstIssuesTuple result = env.compile(expression);
     assertThat(result.hasIssues())
@@ -529,6 +654,24 @@ class JacksonNativePlanTest {
         Map.of("bits", List.of(3L, 4L)),
         new LinkedHashSet<>(List.of("first", "second")),
         Optional.of(List.of(5L, 6L)));
+  }
+
+  private static ArrayObject arrayObject() {
+    ArrayObject value = new ArrayObject();
+    value.bytes = "root".getBytes(StandardCharsets.UTF_8);
+    value.ints = new int[] {1, 2};
+    value.longs = new long[] {3};
+    value.doubles = new double[] {4.5d};
+    value.strings = new String[] {"string"};
+    value.boxedInts = new Integer[] {5};
+    value.uints = new ULong[] {ULong.valueOf(6)};
+    InnerType object = new InnerType();
+    object.intProp = 7;
+    value.objects = new InnerType[] {object};
+    value.dynamic = new Object[] {"dynamic"};
+    value.nestedInts = new int[][] {{8, 9}};
+    value.nestedBytes = new byte[][] {"bytes".getBytes(StandardCharsets.UTF_8)};
+    return value;
   }
 
   private static NestedAggregateInput nestedAggregateInput() {
@@ -624,6 +767,14 @@ class JacksonNativePlanTest {
     public Set<Entry<K, V>> entrySet() {
       throw new AssertionError("constant exact lookup must not traverse the source map");
     }
+  }
+
+  @SuppressWarnings("unused")
+  public static final class OptionalAggregates {
+    public List<Optional<Long>> optionalElements;
+    public Map<String, Optional<Long>> optionalValues;
+    public Optional<List<Long>> emptyList;
+    public Optional<List<Long>> presentList;
   }
 
   @SuppressWarnings({"unused", "ClassCanBeRecord"})

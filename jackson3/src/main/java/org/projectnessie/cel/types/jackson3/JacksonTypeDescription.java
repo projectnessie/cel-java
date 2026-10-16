@@ -32,6 +32,7 @@ import org.projectnessie.cel.common.types.pb.Checked;
 import org.projectnessie.cel.common.types.ref.FieldGetter;
 import org.projectnessie.cel.common.types.ref.Type;
 import org.projectnessie.cel.common.types.ref.TypeDescription;
+import org.projectnessie.cel.common.types.ref.Val;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ValueSerializer;
 import tools.jackson.databind.ser.BeanPropertyWriter;
@@ -44,30 +45,44 @@ final class JacksonTypeDescription implements TypeDescription {
   private final Type type;
   private final com.google.api.expr.v1alpha1.Type pbType;
 
-  private final Map<String, JacksonFieldType> fieldTypes;
+  private volatile Map<String, JacksonFieldType> fieldTypes;
 
-  JacksonTypeDescription(JavaType javaType, ValueSerializer<?> ser, TypeQuery typeQuery) {
+  JacksonTypeDescription(JavaType javaType) {
     this.javaType = javaType;
     this.name = javaType.getRawClass().getName();
     this.type = TypeT.newObjectTypeValue(name);
     this.pbType = com.google.api.expr.v1alpha1.Type.newBuilder().setMessageType(name).build();
+  }
 
-    fieldTypes = new HashMap<>();
+  void initialize(ValueSerializer<?> ser, TypeQuery typeQuery) {
+    if (fieldTypes != null) {
+      throw new IllegalStateException(
+          String.format("Jackson type '%s' is already initialized", name));
+    }
 
+    Map<String, JacksonFieldType> fields = new HashMap<>();
     Iterator<PropertyWriter> propIter = ser.properties();
     while (propIter.hasNext()) {
       PropertyWriter pw = propIter.next();
       String n = pw.getName();
+      com.google.api.expr.v1alpha1.Type fieldType;
+      try {
+        fieldType = findTypeForJacksonType(pw.getType(), typeQuery);
+      } catch (UnsupportedPropertyTypeException e) {
+        // A property CEL cannot represent is not exposed, so the rest of the bean stays usable.
+        continue;
+      }
       FieldGetter getter = newFieldGetter(pw, n);
 
       JacksonFieldType ft =
-          new JacksonFieldType(
-              findTypeForJacksonType(pw.getType(), typeQuery),
-              target -> getter.getFrom(target) != null,
-              getter,
-              pw);
-      fieldTypes.put(n, ft);
+          new JacksonFieldType(fieldType, target -> getter.getFrom(target) != null, getter, pw);
+      fields.put(n, ft);
     }
+    fieldTypes = Map.copyOf(fields);
+  }
+
+  boolean initialized() {
+    return fieldTypes != null;
   }
 
   @FunctionalInterface
@@ -77,7 +92,10 @@ final class JacksonTypeDescription implements TypeDescription {
 
   com.google.api.expr.v1alpha1.Type findTypeForJacksonType(JavaType type, TypeQuery typeQuery) {
     Class<?> rawClass = type.getRawClass();
-    if (rawClass == boolean.class || rawClass == Boolean.class) {
+    if (rawClass == Object.class || Val.class.isAssignableFrom(rawClass)) {
+      // Untyped values and CEL values are adapted at runtime, like `Object[]` elements.
+      return Checked.checkedDyn;
+    } else if (rawClass == boolean.class || rawClass == Boolean.class) {
       return Checked.checkedBool;
     } else if (rawClass == long.class
         || rawClass == Long.class
@@ -107,7 +125,22 @@ final class JacksonTypeDescription implements TypeDescription {
       return Checked.checkedTimestamp;
     } else if (Optional.class.isAssignableFrom(rawClass)) {
       return findTypeForJacksonType(elementType(type), typeQuery);
+    } else if (rawClass.isArray()) {
+      Class<?> componentType = rawClass.getComponentType();
+      if (componentType.isPrimitive()
+          && componentType != int.class
+          && componentType != long.class
+          && componentType != double.class) {
+        throw new UnsupportedPropertyTypeException(
+            String.format("Unsupported Java array type '%s'", rawClass.getTypeName()));
+      }
+      return Decls.newListType(findTypeForJacksonType(elementType(type), typeQuery));
     } else if (Map.class.isAssignableFrom(rawClass)) {
+      // Check the key before descending, so an unsupported key does not register a stray type.
+      if (!isSupportedMapKeyType(type.getKeyType())) {
+        throw new UnsupportedPropertyTypeException(
+            String.format("Unsupported CEL map key type for Java type '%s'", type.getKeyType()));
+      }
       com.google.api.expr.v1alpha1.Type keyType =
           findTypeForJacksonType(type.getKeyType(), typeQuery);
       com.google.api.expr.v1alpha1.Type valueType =
@@ -125,6 +158,33 @@ final class JacksonTypeDescription implements TypeDescription {
         throw new UnsupportedOperationException(String.format("Unsupported Java Type '%s'", type));
       }
       return t;
+    }
+  }
+
+  private static boolean isSupportedMapKeyType(JavaType keyType) {
+    if (keyType == null) {
+      return false;
+    }
+    Class<?> rawClass = keyType.getRawClass();
+    return rawClass == boolean.class
+        || rawClass == Boolean.class
+        || rawClass == long.class
+        || rawClass == Long.class
+        || rawClass == int.class
+        || rawClass == Integer.class
+        || rawClass == short.class
+        || rawClass == Short.class
+        || rawClass == byte.class
+        || rawClass == Byte.class
+        || rawClass == ULong.class
+        || rawClass == String.class
+        || keyType.isEnumType();
+  }
+
+  /** A property type that CEL cannot represent, so the property is not exposed. */
+  private static final class UnsupportedPropertyTypeException extends IllegalArgumentException {
+    UnsupportedPropertyTypeException(String message) {
+      super(message);
     }
   }
 
@@ -167,7 +227,11 @@ final class JacksonTypeDescription implements TypeDescription {
   }
 
   JacksonFieldType fieldType(String fieldName) {
-    return fieldTypes.get(fieldName);
+    Map<String, JacksonFieldType> fields = fieldTypes;
+    if (fields == null) {
+      throw new IllegalStateException(String.format("Jackson type '%s' is not initialized", name));
+    }
+    return fields.get(fieldName);
   }
 
   @Override

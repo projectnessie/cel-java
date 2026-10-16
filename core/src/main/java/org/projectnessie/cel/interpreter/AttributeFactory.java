@@ -1049,7 +1049,7 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
         if (m.containsKey(i) || m.containsKey((int) i)) {
           return null;
         }
-        throw noSuchKeyException(i);
+        return adaptedKeyLookup(m, i);
       }
       return obj;
     }
@@ -1073,6 +1073,30 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
       return obj;
     }
     return refResolve(adapter, celValue, obj);
+  }
+
+  /**
+   * Looks up a key whose Java representation is adapted to a CEL int, for example a Java enum key
+   * that the adapter represents by its ordinal. Maps keyed by Java integers, strings, or booleans
+   * cannot contain such a key, so a miss there fails without scanning.
+   */
+  @SuppressWarnings("rawtypes")
+  private Object adaptedKeyLookup(Map m, long i) {
+    if (!m.isEmpty()) {
+      Object firstKey = m.keySet().iterator().next();
+      if (!(firstKey instanceof Number
+          || firstKey instanceof String
+          || firstKey instanceof Boolean
+          || firstKey instanceof ULong)) {
+        for (Object entry : m.entrySet()) {
+          Map.Entry e = (Map.Entry) entry;
+          if (celValue.equal(adapter.nativeToValue(e.getKey())) == True) {
+            return e.getValue();
+          }
+        }
+      }
+    }
+    throw noSuchKeyException(i);
   }
 
   /** Value implements the ConstantQualifier interface */

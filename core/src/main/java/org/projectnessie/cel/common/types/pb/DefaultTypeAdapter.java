@@ -20,7 +20,7 @@ import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.unknownType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.typeNameFromMessage;
-import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.maybeNativeToValue;
+import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.standardNativeToValue;
 
 import com.google.api.expr.v1alpha1.Value;
 import com.google.protobuf.Message;
@@ -94,7 +94,7 @@ public final class DefaultTypeAdapter implements StandardScalarTypeAdapter {
    * false)
    */
   public static Val nativeToValue(Db db, TypeAdapter a, Object value) {
-    Val v = maybeNativeToValue(a, value);
+    Val v = standardNativeToValue(a, value);
     if (v != null) {
       return v;
     }
