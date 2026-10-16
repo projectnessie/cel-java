@@ -23,7 +23,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
-/** The types that are assigned to type parameters. */
+/**
+ * The types that are assigned to type parameters while an expression is checked.
+ *
+ * <p>The type is public for historical compatibility, but exposes no public construction or
+ * mutation API and is not an external checker extension point.
+ */
 public final class Mapping {
 
   /** Number of types that a type may consist of, for example 3 for {@code map(string, int)}. */

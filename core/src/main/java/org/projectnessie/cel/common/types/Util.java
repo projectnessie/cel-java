@@ -19,9 +19,10 @@ import static org.projectnessie.cel.common.types.BoolT.False;
 
 import org.projectnessie.cel.common.types.ref.Val;
 
+/** Small predicates shared by built-in CEL value operations. */
 public final class Util {
 
-  /** IsUnknownOrError returns whether the input element ref.Val is an ErrType or UnknonwType. */
+  /** Returns whether a value is a CEL error or unknown. */
   public static boolean isUnknownOrError(Val val) {
     return switch (val.type().typeEnum()) {
       case Unknown, Err -> true;
@@ -37,10 +38,7 @@ public final class Util {
     return isUnknownOrError(other) ? other : False;
   }
 
-  /**
-   * IsPrimitiveType returns whether the input element ref.Val is a primitive type. Note, primitive
-   * types do not include well-known types such as Duration and Timestamp.
-   */
+  /** Returns whether a value has a primitive CEL type, excluding well-known types. */
   public static boolean isPrimitiveType(Val val) {
     return switch (val.type().typeEnum()) {
       case Bool, Bytes, Double, Int, String, Uint -> true;

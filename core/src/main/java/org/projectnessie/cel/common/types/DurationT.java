@@ -210,8 +210,8 @@ public final class DurationT extends BaseVal
   }
 
   /**
-   * Verifies that this duration is in the range of Go's durations, about 292 years in both
-   * directions.
+   * Returns this value or a CEL error when it is outside the range of CEL durations, about 292
+   * years in both directions.
    */
   public Val rangeCheck() {
     try {
