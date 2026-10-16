@@ -89,6 +89,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -500,6 +501,8 @@ public class ProtoTypeRegistry
         }
 
         builder.setField(pbDesc, value);
+      } catch (OperationAbortedException e) {
+        throw e;
       } catch (RuntimeException e) {
         return newErr(e, "invalid value for field '%s': %s", name, e.getMessage());
       }
