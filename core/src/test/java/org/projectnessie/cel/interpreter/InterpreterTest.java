@@ -1497,6 +1497,61 @@ class InterpreterTest {
   }
 
   @Test
+  void exhaustiveListFoldRetainsTransformErrorBeforeFilterError() {
+    assertExhaustiveFoldRetainsTransformErrorBeforeFilterError(
+        "[1, 2, 3].map(x, include(x), transform(x))", EvalExhaustiveListFold.class);
+  }
+
+  @Test
+  void exhaustiveMapFoldRetainsTransformErrorBeforeFilterError() {
+    assertExhaustiveFoldRetainsTransformErrorBeforeFilterError(
+        "[1, 2, 3].transformMap(i, x, include(x), transform(x))", EvalExhaustiveMapFold.class);
+  }
+
+  private static void assertExhaustiveFoldRetainsTransformErrorBeforeFilterError(
+      String expression, Class<? extends Interpretable> expectedFoldType) {
+    AtomicInteger filterCalls = new AtomicInteger();
+    AtomicInteger transformCalls = new AtomicInteger();
+    Program program =
+        program(
+            new TestCase(InterpreterTestCase.macro_map)
+                .expr(expression)
+                .env(
+                    Decls.newFunction(
+                        "include",
+                        singletonList(
+                            Decls.newOverload(
+                                "include_int", singletonList(Decls.Int), Decls.Bool))),
+                    Decls.newFunction(
+                        "transform",
+                        singletonList(
+                            Decls.newOverload(
+                                "transform_int", singletonList(Decls.Int), Decls.Int))))
+                .funcs(
+                    Overload.unary(
+                        "include_int",
+                        value -> {
+                          filterCalls.incrementAndGet();
+                          return value.intValue() == 2 ? Err.newErr("second") : True;
+                        }),
+                    Overload.unary(
+                        "transform_int",
+                        value -> {
+                          transformCalls.incrementAndGet();
+                          return value.intValue() == 1 ? Err.newErr("first") : value;
+                        })),
+            InterpretableDecorator.decDisableShortcircuits());
+
+    assertThat(program.interpretable).isInstanceOf(expectedFoldType);
+
+    Val result = program.interpretable.eval(program.activation);
+
+    assertThat(result).isInstanceOf(Err.class).hasToString("first");
+    assertThat(filterCalls.get()).isEqualTo(3);
+    assertThat(transformCalls.get()).isEqualTo(3);
+  }
+
+  @Test
   void nestedMacroAccumulatorDoesNotDisableListFoldSpecialization() {
     Program program =
         program(

@@ -38,6 +38,7 @@ import dev.cel.expr.conformance.proto3.TestAllTypes;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -151,6 +152,45 @@ class AggregateResultsTest {
     Map<String, Type> types = Map.of("m", newMapType(String, Int), "n", newMapType(String, Int));
     assertResult(false, types, expression, input, expected);
     assertResult(true, types, expression, input, expected);
+  }
+
+  static Stream<Arguments> loops() {
+    ULong two = ULong.valueOf(2L);
+    ULong nine = ULong.valueOf(9L);
+    double[] doubles = LongStream.range(0, 25).asDoubleStream().toArray();
+    List<Map<String, Long>> maps = List.of(Map.of("a", 1L), Map.of("a", 2L));
+    return Stream.of(
+        arguments(true, "lu.map(x, x)[1] == 2u", Map.of("lu", new long[] {1, 2, 3}), true),
+        arguments(true, "lu.map(x, x)[2] == 3u", Map.of("lu", new long[] {1, 2, 3}), true),
+        arguments(
+            true, "lu.exists(x, x == u)", Map.of("lu", new long[] {1, 2, 3}, "u", nine), false),
+        arguments(true, "lu.exists(x, x == u)", Map.of("lu", new Long[] {1L, 2L}, "u", two), true),
+        arguments(true, "lm.exists(q, {'z': q}.z.a == 2)", Map.of("lm", maps), true),
+        arguments(false, "lm.exists(q, {'z': q}.z.a == 2)", Map.of("lm", maps), true),
+        // A predicate can read the accumulator of the macro.
+        arguments(false, "li.exists(x, __result__)", Map.of("li", new long[] {1, 2}), false),
+        arguments(
+            false, "li.exists_one(x, __result__ == 0)", Map.of("li", new long[] {1, 2}), true),
+        // The general registry accepts values of another type.
+        arguments(false, "li.map(x, x).exists(y, y == 2)", Map.of("li", doubles), true),
+        arguments(false, "li.map(x, x != 99, x).exists(y, y == 2)", Map.of("li", doubles), true),
+        arguments(false, "li.map(x, x != 99, x).exists(y, y == 24)", Map.of("li", doubles), true));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void loops(boolean exact, String expression, Map<String, Object> input, Object expected) {
+    Map<String, Type> types =
+        Map.of(
+            "u",
+            Uint,
+            "lu",
+            newListType(Uint),
+            "li",
+            newListType(Int),
+            "lm",
+            newListType(newMapType(String, Int)));
+    assertResult(exact, types, expression, input, expected);
   }
 
   /** {@code expected} is the result, or a part of the message of the expected error. */

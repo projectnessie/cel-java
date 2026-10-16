@@ -2350,6 +2350,2177 @@ class NativePlanTest {
     }
   }
 
+  static Stream<Evaluation> canonicalExistsEvaluations() {
+    return Stream.of(
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 3L)),
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 1L)),
+        new Evaluation(
+            "doubles.exists(value, value == d)",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "words.exists(value, value == wordTarget)",
+            Map.of("words", new String[] {"zero", "cel"}, "wordTarget", "cel")),
+        new Evaluation(
+            "flags.exists(value, value == b)",
+            Map.of("flags", new Boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "numbers.exists(x, x == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "numbers.exists(value, value == target || x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.exists(value, value == target || x / y == 0)",
+            Map.of("numbers", new long[] {1}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.exists(value, value == target || b)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(201L))),
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "numbers.exists(value, value == target)",
+            Map.of("numbers", unknownOf(202L), "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalExistsEvaluations")
+  void evaluatesCanonicalExists(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> canonicalIntMapExistsEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value).exists(mapped, mapped == target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "x", 4L, "target", 7L)),
+        new Evaluation(
+            "numbers.map(value, value * x).exists(mapped, mapped == target)",
+            Map.of("numbers", List.of(1L, 2L, 3L), "x", 3L, "target", 10L)),
+        new Evaluation(
+            "numbers.map(value, value - x).exists(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "x", 1L, "target", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", adaptedNumbers, "x", 2L, "target", 5L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[0], "x", 2L, "target", 2L)),
+        new Evaluation(
+            "words.map(value, value == s ? x : y).exists(mapped, mapped == target)",
+            Map.of(
+                "words",
+                new String[] {"other", "cel"},
+                "s",
+                "cel",
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "doubles.map(value, value == d ? x : y).exists(mapped, mapped == target)",
+            Map.of(
+                "doubles",
+                new double[] {-0.0d, Double.NaN},
+                "d",
+                0.0d,
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "flags.map(value, value ? x : y).exists(mapped, mapped == target)",
+            Map.of("flags", new Boolean[] {false, true}, "x", 3L, "y", 1L, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value == 2 ? x : value).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value == 1 ? x : value).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).exists(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {"runtime mismatch", 2L}, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target || b)",
+            Map.of("numbers", new long[] {1, 2}, "x", 1L, "target", 3L, "b", unknownOf(225L))),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".exists(mapped, mapped == target || x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".exists(mapped, mapped == target || x / y == 0)",
+            Map.of("numbers", new long[] {1}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? x / y : value)"
+                + ".exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, b ? value : target).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(226L))),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", newErr("range"), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", unknownOf(227L), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", "not a list", "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(x, x + target).exists(y, y == x)",
+            Map.of("numbers", new long[] {1, 2}, "x", 4L, "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalIntMapExistsEvaluations")
+  void evaluatesCanonicalIntMapExists(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> canonicalIntMapAllEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value).all(mapped, mapped != target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "x", 4L, "target", 7L)),
+        new Evaluation(
+            "numbers.map(value, value * x).all(mapped, mapped != target)",
+            Map.of("numbers", List.of(1L, 2L, 3L), "x", 3L, "target", 10L)),
+        new Evaluation(
+            "numbers.map(value, value - x).all(mapped, mapped != target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "x", 1L, "target", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", adaptedNumbers, "x", 2L, "target", 5L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", new long[0], "x", 2L, "target", 2L)),
+        new Evaluation(
+            "words.map(value, value == s ? x : y).all(mapped, mapped != target)",
+            Map.of(
+                "words",
+                new String[] {"other", "cel"},
+                "s",
+                "cel",
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                4L)),
+        new Evaluation(
+            "doubles.map(value, value == d ? x : y).all(mapped, mapped != target)",
+            Map.of(
+                "doubles",
+                new double[] {-0.0d, Double.NaN},
+                "d",
+                0.0d,
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "flags.map(value, value ? x : y).all(mapped, mapped != target)",
+            Map.of("flags", new Boolean[] {false, true}, "x", 3L, "y", 1L, "target", 4L)),
+        new Evaluation(
+            "numbers.map(value, value == 2 ? x : value).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value == 1 ? x : value).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).all(mapped, mapped != target)",
+            Map.of("numbers", new Object[] {"runtime mismatch", 2L}, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".all(mapped, mapped != target && x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".all(mapped, mapped != target && x / y == 0)",
+            Map.of("numbers", new long[] {1}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).all(mapped, mapped != target && b)",
+            Map.of("numbers", new long[] {1, 2}, "target", 3L, "b", unknownOf(228L))),
+        new Evaluation(
+            "numbers.map(value, value == target ? x / y : value)"
+                + ".all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, b ? value : target).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(229L))),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", newErr("range"), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", unknownOf(230L), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", "not a list", "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(x, x + target).all(y, y != x)",
+            Map.of("numbers", new long[] {1, 2}, "x", 4L, "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalIntMapAllEvaluations")
+  void evaluatesCanonicalIntMapAll(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalIntMapExistsMatchesCurrentFoldPartialActivationScope() {
+    Object input =
+        partialVars(
+            Map.of("numbers", new long[] {1, 2}, "x", 2L, "target", 4L), attributePattern("x"));
+
+    assertExpression("numbers.map(value, value + x).exists(mapped, mapped == target)", input);
+    assertUnknownVariable(
+        compile("numbers.map(value, value + x).exists(mapped, mapped == target)"), input, "x");
+  }
+
+  @Test
+  void canonicalIntMapExistsUsesDefaultVariablesThroughBothFoldHierarchies() {
+    Ast ast = compile("numbers.map(value, value + x).exists(mapped, mapped == target)");
+    Map<String, Object> defaults = Map.of("x", 2L, "target", 4L);
+    Prog nativeProgram = (Prog) env.program(ast, globals(defaults));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(defaults), evalOptions(OptDisableNativeEval));
+    Map<String, Object> input = Map.of("numbers", new long[] {1, 2});
+
+    assertIntegratedPlan(nativeProgram, "mapped integer exists with default variables");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
+  }
+
+  @Test
+  void canonicalIntMapExistsPreservesTheConstructionThenPredicateBoundary() {
+    Programs programs =
+        programs("numbers.map(value, value + x)" + ".exists(mapped, mapped == target || y == 0)");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1, 2}, "x", 1L, "target", 3L, "y", 1L);
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    Val nativeResult = programs.nativeProgram.eval(orderedActivation(values, nativeOrder)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(orderedActivation(values, interpreterOrder)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(nativeOrder).containsExactly("numbers", "x", "x", "target", "y", "target");
+    assertThat(interpreterOrder).containsExactlyElementsOf(nativeOrder);
+
+    assertResolutionCounts(
+        "numbers.map(value, value + x).exists(mapped, mapped == target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", 1L, "target", 2L),
+        Map.of("numbers", 1, "x", 3, "target", 1));
+    assertResolutionCounts(
+        "numbers.map(value, value + x).exists(mapped, mapped == target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", newErr("transform"), "target", 2L),
+        Map.of("numbers", 1, "x", 1, "target", 0));
+  }
+
+  @Test
+  void canonicalIntMapAllMatchesCurrentFoldScopeAndOrdering() {
+    Object partialInput =
+        partialVars(
+            Map.of("numbers", new long[] {1, 2}, "x", 2L, "target", 5L), attributePattern("x"));
+    assertExpression("numbers.map(value, value + x).all(mapped, mapped != target)", partialInput);
+
+    Ast ast = compile("numbers.map(value, value + x).all(mapped, mapped != target)");
+    Map<String, Object> defaults = Map.of("x", 2L, "target", 5L);
+    Prog nativeProgram = (Prog) env.program(ast, globals(defaults));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(defaults), evalOptions(OptDisableNativeEval));
+    Map<String, Object> input = Map.of("numbers", new long[] {1, 2});
+    assertIntegratedPlan(nativeProgram, "mapped integer all with default variables");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
+
+    Programs programs =
+        programs("numbers.map(value, value + x)" + ".all(mapped, mapped != target && y != 0)");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1, 2}, "x", 1L, "target", 3L, "y", 1L);
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedActivation(values, nativeOrder)).getVal(),
+        programs.interpreterProgram.eval(orderedActivation(values, interpreterOrder)).getVal());
+    assertThat(nativeOrder).containsExactly("numbers", "x", "x", "target", "y", "target");
+    assertThat(interpreterOrder).containsExactlyElementsOf(nativeOrder);
+
+    assertResolutionCounts(
+        "numbers.map(value, value + x).all(mapped, mapped != target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", 1L, "target", 2L),
+        Map.of("numbers", 1, "x", 3, "target", 1));
+    assertResolutionCounts(
+        "numbers.map(value, value + x).all(mapped, mapped != target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", newErr("transform"), "target", 2L),
+        Map.of("numbers", 1, "x", 1, "target", 0));
+  }
+
+  static Stream<Evaluation> canonicalIntMapExistsOneEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "x", 4L, "target", 8L)),
+        new Evaluation(
+            "numbers.map(value, value * x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", List.of(1L, 2L, 2L), "x", 3L, "target", 6L)),
+        new Evaluation(
+            "numbers.map(value, value - x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "x", 1L, "target", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", adaptedNumbers, "x", 2L, "target", 5L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[0], "x", 2L, "target", 2L)),
+        new Evaluation(
+            "words.map(value, value == s ? x : y).exists_one(mapped, mapped == target)",
+            Map.of(
+                "words",
+                new String[] {"other", "cel"},
+                "s",
+                "cel",
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "doubles.map(value, value == d ? x : y).exists_one(mapped, mapped == target)",
+            Map.of(
+                "doubles",
+                new double[] {-0.0d, Double.NaN},
+                "d",
+                0.0d,
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "flags.map(value, value ? x : y).exists_one(mapped, mapped == target)",
+            Map.of("flags", new Boolean[] {false, true}, "x", 3L, "y", 1L, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value == 2 ? x : value).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value == 1 ? x : value).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", "runtime mismatch", "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {"runtime mismatch", 2L}, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".exists_one(mapped, mapped == target || x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value + 1)" + ".exists_one(mapped, mapped == target || x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? x / y : value)"
+                + ".exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, b ? value : target).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(232L))),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", newErr("range"), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", unknownOf(233L), "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", "not a list", "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + 1).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(x, x + target).exists_one(y, y == x)",
+            Map.of("numbers", new long[] {1, 2}, "x", 4L, "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalIntMapExistsOneEvaluations")
+  void evaluatesCanonicalIntMapExistsOne(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalIntMapExistsOneMatchesCurrentFoldScopeAndCompleteTraversal() {
+    Object partialInput =
+        partialVars(
+            Map.of("numbers", new long[] {1, 2}, "x", 2L, "target", 4L), attributePattern("x"));
+    assertExpression(
+        "numbers.map(value, value + x).exists_one(mapped, mapped == target)", partialInput);
+
+    Ast ast = compile("numbers.map(value, value + x).exists_one(mapped, mapped == target)");
+    Map<String, Object> defaults = Map.of("x", 2L, "target", 4L);
+    Prog nativeProgram = (Prog) env.program(ast, globals(defaults));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(defaults), evalOptions(OptDisableNativeEval));
+    Map<String, Object> input = Map.of("numbers", new long[] {1, 2});
+    assertIntegratedPlan(nativeProgram, "mapped integer exists_one with default variables");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
+
+    Programs programs =
+        programs(
+            "numbers.map(value, value + x)" + ".exists_one(mapped, mapped == target || y == 0)");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1, 2}, "x", 1L, "target", 3L, "y", 1L);
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedActivation(values, nativeOrder)).getVal(),
+        programs.interpreterProgram.eval(orderedActivation(values, interpreterOrder)).getVal());
+    assertThat(nativeOrder).containsExactly("numbers", "x", "x", "target", "y", "target");
+    assertThat(interpreterOrder).containsExactlyElementsOf(nativeOrder);
+
+    assertResolutionCounts(
+        "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", 1L, "target", 2L),
+        Map.of("numbers", 1, "x", 3, "target", 3));
+    assertResolutionCounts(
+        "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", newErr("transform"), "target", 2L),
+        Map.of("numbers", 1, "x", 1, "target", 0));
+    assertResolutionCounts(
+        "numbers.map(value, value + 1)" + ".exists_one(mapped, mapped == target || x / y == 0)",
+        Map.of("numbers", new long[] {1, 2, 3}, "target", 2L, "x", 1L, "y", 0L),
+        Map.of("numbers", 1, "target", 3, "x", 2, "y", 2));
+  }
+
+  static Stream<Evaluation> canonicalFilteredIntMapAggregateEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value > 1, value + x).exists(mapped, mapped == target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "x", 2L, "target", 4L)),
+        new Evaluation(
+            "numbers.map(value, value > 1, value + x).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "x", 2L, "target", 4L)),
+        new Evaluation(
+            "numbers.map(value, value > 1, value + x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", List.of(1L, 2L, 2L), "x", 2L, "target", 4L)),
+        new Evaluation(
+            "numbers.filter(value, value > x).exists(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.filter(value, value > x).all(mapped, mapped != target)",
+            Map.of("numbers", adaptedNumbers, "x", 1L, "target", 1L)),
+        new Evaluation(
+            "numbers.filter(value, value > x).exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2, 2}, "x", 1L, "target", 2L)),
+        new Evaluation(
+            "numbers.filter(value, true).exists(mapped, mapped == target)",
+            Map.of("numbers", new Object[] {newErr("accepted element"), 2L}, "target", 2L)),
+        new Evaluation(
+            "numbers.filter(value, false).all(mapped, mapped != target)",
+            Map.of("numbers", new Object[] {newErr("suppressed element")}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, false, value / y).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "y", 0L, "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value != target, value / (value - target))"
+                + ".exists(mapped, mapped == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, x / y == 0, value + 1).exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", 1L, "y", 0L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, b, value + 1).all(mapped, mapped != target)",
+            Map.of("numbers", new long[] {1, 2}, "b", unknownOf(234L), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value / y)"
+                + ".exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target, b ? value : x)"
+                + ".exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(235L), "x", 1L)),
+        new Evaluation(
+            "numbers.map(value, value != target, value == 1 ? x : value)"
+                + ".exists_one(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", "suppressed runtime mismatch")),
+        new Evaluation(
+            "numbers.map(value, value > 0, value == 1 ? x : value)"
+                + ".exists(mapped, mapped == target)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", "accepted runtime mismatch")),
+        new Evaluation(
+            "words.map(value, value != s, value == wordTarget ? x : y)"
+                + ".exists(mapped, mapped == target)",
+            Map.of(
+                "words",
+                new String[] {"skip", "cel"},
+                "s",
+                "skip",
+                "wordTarget",
+                "cel",
+                "x",
+                3L,
+                "y",
+                1L,
+                "target",
+                3L)),
+        new Evaluation(
+            "doubles.map(value, value != d, value > 0.0 ? x : y)"
+                + ".all(mapped, mapped != target)",
+            Map.of(
+                "doubles", new double[] {-0.0d, 1.0d}, "d", 0.0d, "x", 3L, "y", 1L, "target", 1L)),
+        new Evaluation(
+            "flags.map(value, value, value ? x : y)" + ".exists_one(mapped, mapped == target)",
+            Map.of("flags", new Boolean[] {false, true}, "x", 3L, "y", 1L, "target", 3L)),
+        new Evaluation(
+            "numbers.map(x, x != target, x + target).exists_one(y, y == x)",
+            Map.of("numbers", new long[] {1, 2}, "x", 4L, "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalFilteredIntMapAggregateEvaluations")
+  void evaluatesCanonicalFilteredIntMapAggregates(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalFilteredIntMapAggregatesPreserveConstructionScopeAndOrdering() {
+    Object partialInput =
+        partialVars(
+            Map.of("numbers", new long[] {1, 2}, "x", 2L, "target", 4L), attributePattern("x"));
+    assertExpression(
+        "numbers.map(value, value > 0, value + x).exists(mapped, mapped == target)", partialInput);
+
+    Ast ast =
+        compile("numbers.map(value, value > y, value + x).exists_one(mapped, mapped == target)");
+    Map<String, Object> defaults = Map.of("x", 2L, "y", 0L, "target", 4L);
+    Prog nativeProgram = (Prog) env.program(ast, globals(defaults));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(defaults), evalOptions(OptDisableNativeEval));
+    Map<String, Object> input = Map.of("numbers", new long[] {1, 2});
+    assertIntegratedPlan(nativeProgram, "filtered mapped integer aggregate");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
+
+    Programs programs =
+        programs("numbers.map(value, value != target, value + x).exists(mapped, mapped == y)");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 2L);
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedActivation(values, nativeOrder)).getVal(),
+        programs.interpreterProgram.eval(orderedActivation(values, interpreterOrder)).getVal());
+    assertThat(nativeOrder).containsExactly("numbers", "target", "x", "target", "y");
+    assertThat(interpreterOrder).containsExactlyElementsOf(nativeOrder);
+
+    assertResolutionCounts(
+        "numbers.map(value, value != target, value + x).exists(mapped, mapped == y)",
+        Map.of("numbers", new long[] {1, 2, 3}, "target", 2L, "x", 1L, "y", 2L),
+        Map.of("numbers", 1, "target", 3, "x", 2, "y", 1));
+    assertResolutionCounts(
+        "numbers.map(value, false, value + x).all(mapped, mapped != y)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", 1L, "y", 2L),
+        Map.of("numbers", 1, "x", 0, "y", 0));
+    assertResolutionCounts(
+        "numbers.map(value, value > 0, value + x).exists_one(mapped, mapped == y)",
+        Map.of("numbers", new long[] {1, 2, 3}, "x", newErr("transform"), "y", 2L),
+        Map.of("numbers", 1, "x", 1, "y", 0));
+  }
+
+  static Stream<Evaluation> canonicalAllEvaluations() {
+    return Stream.of(
+        new Evaluation(
+            "numbers.all(value, value < target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "numbers.all(value, value != target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 3L)),
+        new Evaluation(
+            "numbers.all(value, value <= target)",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 3L)),
+        new Evaluation(
+            "numbers.all(value, value > target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 0L)),
+        new Evaluation(
+            "numbers.all(value, value == target)", Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "doubles.all(value, value == d)",
+            Map.of("doubles", new double[] {-0.0d, 0.0d}, "d", 0.0d)),
+        new Evaluation(
+            "words.all(value, value != wordTarget)",
+            Map.of("words", new String[] {"zero", "cel"}, "wordTarget", "absent")),
+        new Evaluation(
+            "flags.all(value, value == b)", Map.of("flags", new boolean[] {true, true}, "b", true)),
+        new Evaluation(
+            "flags.all(value, value == b)",
+            Map.of("flags", new Boolean[] {true, false}, "b", true)),
+        new Evaluation(
+            "flags.all(value, value)",
+            Map.of("flags", new Object[] {newErr("predicate"), unknownOf(206L)})),
+        new Evaluation(
+            "flags.all(value, value)",
+            Map.of("flags", new Object[] {unknownOf(207L), newErr("predicate")})),
+        new Evaluation(
+            "numbers.all(x, x <= target)",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "numbers.all(value, value == target && x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.all(value, value == target && x / y == 0)",
+            Map.of("numbers", new long[] {1}, "target", 1L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.all(value, value == target && b)",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "b", unknownOf(203L))),
+        new Evaluation(
+            "numbers.all(value, value == target && b)",
+            Map.of("numbers", new long[] {1}, "target", 1L, "b", unknownOf(204L))),
+        new Evaluation(
+            "numbers.all(value, value != target)",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "numbers.all(value, value != target)",
+            Map.of("numbers", unknownOf(205L), "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalAllEvaluations")
+  void evaluatesCanonicalAll(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> canonicalExistsOneEvaluations() {
+    return Stream.of(
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", List.of(1L, 2L, 2L), "target", 2L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 1L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "doubles.exists_one(value, value == d)",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "words.exists_one(value, value == wordTarget)",
+            Map.of("words", new String[] {"cel", "other", "cel"}, "wordTarget", "cel")),
+        new Evaluation(
+            "words.exists_one(value, value == wordTarget)",
+            Map.of("words", new String[] {null}, "wordTarget", "cel")),
+        new Evaluation(
+            "flags.exists_one(value, value == b)",
+            Map.of("flags", new Boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "flags.exists_one(value, value)",
+            Map.of("flags", new Object[] {newErr("predicate"), unknownOf(208L)})),
+        new Evaluation(
+            "flags.exists_one(value, value)",
+            Map.of("flags", new Object[] {unknownOf(209L), newErr("predicate")})),
+        new Evaluation(
+            "numbers.exists_one(x, x == target)",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target || x / y == 0)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target || b)",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(210L))),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "numbers.exists_one(value, value == target)",
+            Map.of("numbers", unknownOf(211L), "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalExistsOneEvaluations")
+  void evaluatesCanonicalExistsOne(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "words.exists(value, value == wordTarget)",
+        "words.all(value, value != wordTarget)"
+      })
+  void canonicalQuantifiersPreserveNullBackedStringFailure(String expression) {
+    Programs programs = programs(expression);
+    Map<String, Object> input = Map.of("words", new String[] {null}, "wordTarget", "cel");
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isInstanceOf(interpreterFailure.getClass());
+    assertThat(nativeFailure.getCause()).isInstanceOf(interpreterFailure.getCause().getClass());
+    assertThat(nativeFailure.getCause().getMessage())
+        .isEqualTo(interpreterFailure.getCause().getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "numbers.exists(value, value == target)",
+        "numbers.all(value, value != target)",
+        "numbers.exists_one(value, value == target)"
+      })
+  void canonicalQuantifiersMatchCurrentFoldPartialActivationScope(String expression) {
+    Ast ast = compile(expression);
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(Map.of("numbers", new long[] {1, 2}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, expression);
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "numbers.exists(value, value == target)",
+        "numbers.all(value, value <= target)",
+        "numbers.exists_one(value, value == target)"
+      })
+  void canonicalQuantifiersUseDefaultVariablesThroughTheCurrentFoldHierarchy(String expression) {
+    Ast ast = compile(expression);
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, expression);
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"numbers.exists(value, value == target)", "numbers.all(value, value != target)"})
+  void canonicalQuantifiersResolveRangeOnceAndStopResolvingAfterTheResult(String expression) {
+    Programs programs = programs(expression);
+    Map<String, Object> values = Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L);
+    Map<String, AtomicInteger> nativeCounts = new java.util.HashMap<>();
+    Map<String, AtomicInteger> interpreterCounts = new java.util.HashMap<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(countingActivation(values, nativeCounts)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(countingActivation(values, interpreterCounts)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(nativeCounts).containsOnlyKeys("numbers", "target");
+    assertThat(count(nativeCounts, "numbers")).isOne();
+    assertThat(count(nativeCounts, "target")).isEqualTo(2);
+    assertThat(count(interpreterCounts, "numbers")).isEqualTo(count(nativeCounts, "numbers"));
+    assertThat(count(interpreterCounts, "target")).isEqualTo(count(nativeCounts, "target"));
+  }
+
+  @Test
+  void canonicalExistsOneResolvesItsPredicateForEveryElement() {
+    Programs programs = programs("numbers.exists_one(value, value == target)");
+    Map<String, Object> values = Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 1L);
+    Map<String, AtomicInteger> nativeCounts = new java.util.HashMap<>();
+    Map<String, AtomicInteger> interpreterCounts = new java.util.HashMap<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(countingActivation(values, nativeCounts)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(countingActivation(values, interpreterCounts)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(nativeCounts).containsOnlyKeys("numbers", "target");
+    assertThat(count(nativeCounts, "numbers")).isOne();
+    assertThat(count(nativeCounts, "target")).isEqualTo(3);
+    assertThat(count(interpreterCounts, "numbers")).isEqualTo(count(nativeCounts, "numbers"));
+    assertThat(count(interpreterCounts, "target")).isEqualTo(count(nativeCounts, "target"));
+  }
+
+  @Test
+  void canonicalExistsOneContinuesAfterAnExceptionalPredicate() {
+    Programs programs = programs("numbers.exists_one(value, value == target || x / y == 0)");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 1L, "x", 1L, "y", 0L);
+    Map<String, AtomicInteger> nativeCounts = new java.util.HashMap<>();
+    Map<String, AtomicInteger> interpreterCounts = new java.util.HashMap<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(countingActivation(values, nativeCounts)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(countingActivation(values, interpreterCounts)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(count(nativeCounts, "numbers")).isOne();
+    assertThat(count(nativeCounts, "target")).isEqualTo(3);
+    assertThat(count(nativeCounts, "x")).isEqualTo(2);
+    assertThat(count(nativeCounts, "y")).isEqualTo(2);
+    assertThat(count(interpreterCounts, "numbers")).isEqualTo(count(nativeCounts, "numbers"));
+    assertThat(count(interpreterCounts, "target")).isEqualTo(count(nativeCounts, "target"));
+    assertThat(count(interpreterCounts, "x")).isEqualTo(count(nativeCounts, "x"));
+    assertThat(count(interpreterCounts, "y")).isEqualTo(count(nativeCounts, "y"));
+  }
+
+  static Stream<Evaluation> canonicalFilterSizeEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "size(numbers.filter(value, value >= target))",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.filter(value, value == target).size()",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "size(numbers.filter(value, value == target))",
+            Map.of("numbers", List.of(1L, 2L, 2L), "target", 2L)),
+        new Evaluation(
+            "size(numbers.filter(value, value != target))",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 2L)),
+        new Evaluation(
+            "size(numbers.filter(value, value <= target))",
+            Map.of("numbers", adaptedNumbers, "target", 2L)),
+        new Evaluation(
+            "size(numbers.filter(value, value == target))",
+            Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "size(doubles.filter(value, value == d))",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "size(words.filter(value, value == wordTarget))",
+            Map.of("words", new String[] {"cel", "other", "cel"}, "wordTarget", "cel")),
+        new Evaluation(
+            "size(flags.filter(value, value == b))",
+            Map.of("flags", new Boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "size(flags.filter(value, value))",
+            Map.of("flags", new Object[] {newErr("predicate"), true})),
+        new Evaluation(
+            "size(flags.filter(value, value))",
+            Map.of("flags", new Object[] {unknownOf(212L), true})),
+        new Evaluation(
+            "size(flags.filter(value, value))", Map.of("flags", new Object[] {"not a bool"})),
+        new Evaluation(
+            "size(numbers.filter(value, target > 0))",
+            Map.of("numbers", new Object[] {newErr("element"), 2L}, "target", 1L)),
+        new Evaluation(
+            "size(numbers.filter(value, target > 0))",
+            Map.of("numbers", new Object[] {unknownOf(222L), 2L}, "target", 1L)),
+        new Evaluation(
+            "size(numbers.filter(value, target > 0))",
+            Map.of("numbers", new Object[] {"runtime mismatch", 2L}, "target", 1L)),
+        new Evaluation(
+            "size(numbers.filter(x, x == target))",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "size(numbers.filter(value, value == target || x / y == 0))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "size(numbers.filter(value, value == target || b))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(213L))),
+        new Evaluation(
+            "size(numbers.filter(value, value == target))",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "size(numbers.filter(value, value == target))",
+            Map.of("numbers", unknownOf(214L), "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalFilterSizeEvaluations")
+  void evaluatesCanonicalFilterSize(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalFilterSizePreservesNullBackedStringFailure() {
+    Programs programs = programs("size(words.filter(value, value == wordTarget))");
+    Map<String, Object> input = Map.of("words", new String[] {null}, "wordTarget", "cel");
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isInstanceOf(interpreterFailure.getClass());
+    assertThat(nativeFailure.getCause()).isInstanceOf(interpreterFailure.getCause().getClass());
+    assertThat(nativeFailure.getCause().getMessage())
+        .isEqualTo(interpreterFailure.getCause().getMessage());
+  }
+
+  @Test
+  void canonicalFilterSizeMatchesCurrentFoldPartialActivationScope() {
+    Ast ast = compile("size(numbers.filter(value, value == target))");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(Map.of("numbers", new long[] {1, 2}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, "filter size");
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @Test
+  void canonicalFilterSizeUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("size(numbers.filter(value, value <= target))");
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, "filter size");
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal());
+  }
+
+  @Test
+  void canonicalFilterSizeStopsAfterAnExceptionalPredicate() {
+    Programs programs = programs("size(numbers.filter(value, value == target || x / y == 0))");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 1L, "x", 1L, "y", 0L);
+    Map<String, AtomicInteger> nativeCounts = new java.util.HashMap<>();
+    Map<String, AtomicInteger> interpreterCounts = new java.util.HashMap<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(countingActivation(values, nativeCounts)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(countingActivation(values, interpreterCounts)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(count(nativeCounts, "numbers")).isOne();
+    assertThat(count(nativeCounts, "target")).isEqualTo(2);
+    assertThat(count(nativeCounts, "x")).isOne();
+    assertThat(count(nativeCounts, "y")).isOne();
+    assertThat(count(interpreterCounts, "numbers")).isEqualTo(count(nativeCounts, "numbers"));
+    assertThat(count(interpreterCounts, "target")).isEqualTo(count(nativeCounts, "target"));
+    assertThat(count(interpreterCounts, "x")).isEqualTo(count(nativeCounts, "x"));
+    assertThat(count(interpreterCounts, "y")).isEqualTo(count(nativeCounts, "y"));
+  }
+
+  static Stream<Evaluation> canonicalMapSizeEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "size(numbers.map(value, value + target))",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target).size()",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 4L)),
+        new Evaluation(
+            "size(numbers.map(value, value * target))",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value - target))",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value <= target))",
+            Map.of("numbers", adaptedNumbers, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value + target))",
+            Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "size(doubles.map(value, value + d))",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "size(words.map(value, value + s))",
+            Map.of("words", new String[] {"cel", "other"}, "s", "!")),
+        new Evaluation(
+            "size(flags.map(value, !value))", Map.of("flags", new Boolean[] {false, true})),
+        new Evaluation(
+            "size(flags.map(value, !value))", Map.of("flags", new boolean[] {false, true})),
+        new Evaluation("size(numbers.map(value, null))", Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "size(numbers.map(value, value))",
+            Map.of("numbers", new Object[] {"runtime mismatch", null})),
+        new Evaluation(
+            "size(numbers.map(value, value))",
+            Map.of("numbers", new Object[] {newErr("transform"), 2L})),
+        new Evaluation(
+            "size(numbers.map(value, value))",
+            Map.of("numbers", new Object[] {unknownOf(215L), 2L})),
+        new Evaluation(
+            "size(words.map(value, value))", Map.of("words", new String[] {null, "cel"})),
+        new Evaluation(
+            "size(words.map(value, value + s))", Map.of("words", new String[] {null}, "s", "!")),
+        new Evaluation(
+            "size(numbers.map(x, x + target))",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target ? x / y : value))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "size(numbers.map(value, b ? value : target))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(216L))),
+        new Evaluation(
+            "size(numbers.map(value, value + target))",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value + target))",
+            Map.of("numbers", unknownOf(217L), "target", 2L)),
+        new Evaluation("size(numbers.map(value, value))", Map.of("numbers", "not a list")),
+        new Evaluation(
+            "size(numbers.map(value, value + target))", Map.of("numbers", new long[] {1, 2})));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalMapSizeEvaluations")
+  void evaluatesCanonicalMapSize(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalMapSizeMatchesCurrentFoldPartialActivationScope() {
+    Ast ast = compile("size(numbers.map(value, value + target))");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(Map.of("numbers", new long[] {1, 2}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, "map size");
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @Test
+  void canonicalMapSizeUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("size(numbers.map(value, value + target))");
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, "map size");
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal());
+  }
+
+  @Test
+  void canonicalMapSizeEvaluatesEveryTransformUntilAnError() {
+    Programs programs =
+        programs("size(numbers.map(value, value == target ? x / y : value + target))");
+    Map<String, Object> values =
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L, "y", 0L);
+    Map<String, AtomicInteger> nativeCounts = new java.util.HashMap<>();
+    Map<String, AtomicInteger> interpreterCounts = new java.util.HashMap<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(countingActivation(values, nativeCounts)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(countingActivation(values, interpreterCounts)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(count(nativeCounts, "numbers")).isOne();
+    assertThat(count(nativeCounts, "target")).isEqualTo(3);
+    assertThat(count(nativeCounts, "x")).isOne();
+    assertThat(count(nativeCounts, "y")).isOne();
+    assertThat(count(interpreterCounts, "numbers")).isEqualTo(count(nativeCounts, "numbers"));
+    assertThat(count(interpreterCounts, "target")).isEqualTo(count(nativeCounts, "target"));
+    assertThat(count(interpreterCounts, "x")).isEqualTo(count(nativeCounts, "x"));
+    assertThat(count(interpreterCounts, "y")).isEqualTo(count(nativeCounts, "y"));
+  }
+
+  static Stream<Evaluation> canonicalFilteredMapSizeEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "size(numbers.map(value, value >= target, value + target))",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value != target, value == target).size()",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value <= target, value * target))",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value != target, value - target))",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value <= target, value == target))",
+            Map.of("numbers", adaptedNumbers, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, value + target))",
+            Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "size(doubles.map(value, value == d, value + d))",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "size(words.map(value, value == wordTarget, value + s))",
+            Map.of("words", new String[] {"cel", "other", "cel"}, "wordTarget", "cel", "s", "!")),
+        new Evaluation(
+            "size(flags.map(value, value == b, !value))",
+            Map.of("flags", new Boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "size(flags.map(value, value == b, !value))",
+            Map.of("flags", new boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "size(flags.map(value, value, !value))",
+            Map.of("flags", new Object[] {newErr("predicate"), true})),
+        new Evaluation(
+            "size(flags.map(value, value, !value))",
+            Map.of("flags", new Object[] {unknownOf(218L), true})),
+        new Evaluation(
+            "size(flags.map(value, value, !value))", Map.of("flags", new Object[] {"not a bool"})),
+        new Evaluation(
+            "size(numbers.map(value, target > 0, value))",
+            Map.of("numbers", new Object[] {"runtime mismatch", 2L}, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, target > 0, value))",
+            Map.of("numbers", new Object[] {2L, newErr("transform")}, "target", 1L)),
+        new Evaluation(
+            "size(numbers.map(value, target > 0, value))",
+            Map.of("numbers", new Object[] {2L, unknownOf(219L)}, "target", 1L)),
+        new Evaluation(
+            "size(words.map(value, target > 0, value))",
+            Map.of("words", new String[] {null, "cel"}, "target", 1L)),
+        new Evaluation(
+            "size(numbers.map(value, target > 0, b ? value : x))",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "b", false, "x", "not an int")),
+        new Evaluation(
+            "size(words.map(value, target > 0, b ? value : s))",
+            Map.of("words", new String[] {null, "cel"}, "target", 1L, "b", true, "s", "!")),
+        new Evaluation(
+            "size(words.map(value, target > 0, value + s))",
+            Map.of("words", new String[] {null}, "target", 1L, "s", "!")),
+        new Evaluation(
+            "size(numbers.map(x, x >= target, x + target))",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, x / y))",
+            Map.of("numbers", new long[] {1, 2}, "target", 3L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, x / y))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, b ? value : x))",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(220L), "x", 1L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, value + target))",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, value + target))",
+            Map.of("numbers", unknownOf(221L), "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, value))",
+            Map.of("numbers", "not a list", "target", 2L)),
+        new Evaluation(
+            "size(numbers.map(value, value == target, value + target))",
+            Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "size(numbers.map(value, value > 0, value + target))",
+            Map.of("numbers", new long[] {1, 2})));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalFilteredMapSizeEvaluations")
+  void evaluatesCanonicalFilteredMapSize(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalFilteredMapSizeMatchesCurrentFoldPartialActivationScope() {
+    Ast ast = compile("size(numbers.map(value, value == target, value + target))");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(Map.of("numbers", new long[] {1, 2}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, "filtered map size");
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @Test
+  void canonicalFilteredMapSizeUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("size(numbers.map(value, value <= target, value + target))");
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, "filtered map size");
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal());
+  }
+
+  @Test
+  void canonicalFilteredMapSizePreservesPredicateThenTransformResolutionOrder() {
+    assertResolutionCounts(
+        "size(numbers.map(value, value <= target, value == target ? x / y : value + x))",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L, "y", 0L),
+        Map.of("numbers", 1, "target", 4, "x", 2, "y", 1));
+    assertResolutionCounts(
+        "size(numbers.map(value, value == target, value + x))",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L),
+        Map.of("numbers", 1, "target", 3, "x", 1));
+  }
+
+  static Stream<Evaluation> canonicalMapIndexEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value + target)[1]",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target)[2]",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 3L)),
+        new Evaluation(
+            "numbers.map(value, value * target)[0]",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value - target)[2]",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value <= target)[1]",
+            Map.of("numbers", adaptedNumbers, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[0]", Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "doubles.map(value, value + d)[1]",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "words.map(value, value + s)[1]",
+            Map.of("words", new String[] {"cel", "other"}, "s", "!")),
+        new Evaluation("flags.map(value, !value)[1]", Map.of("flags", new Boolean[] {false, true})),
+        new Evaluation("flags.map(value, !value)[1]", Map.of("flags", new boolean[] {false, true})),
+        new Evaluation("numbers.map(value, null)[0]", Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(value, b ? value : x)[0]",
+            Map.of("numbers", new long[] {1, 2}, "b", false, "x", "not an int")),
+        new Evaluation(
+            "numbers.map(value, value == target ? x : value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", "not an int")),
+        new Evaluation(
+            "numbers.map(value, value == target ? x : value / y)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "x", "not an int", "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? x / y : value)[1]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? x / y : value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? b : value == x)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(223L), "x", 1L)),
+        new Evaluation("words.map(value, value)[0]", Map.of("words", new String[] {null, "cel"})),
+        new Evaluation("words.map(value, value)[1]", Map.of("words", new String[] {null, "cel"})),
+        new Evaluation(
+            "words.map(value, value + s)[0]",
+            Map.of("words", new String[] {"cel", null}, "s", "!")),
+        new Evaluation(
+            "numbers.map(x, x + target)[1]",
+            Map.of("numbers", new long[] {1, 2}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[0]",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[0]",
+            Map.of("numbers", unknownOf(224L), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[0]", Map.of("numbers", "not a list", "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[0]", Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(value, value + target)[-1]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[99]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value + target)[2147483647]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalMapIndexEvaluations")
+  void evaluatesCanonicalMapIndex(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalMapIndexMatchesCurrentFoldPartialActivationScope() {
+    Ast ast = compile("numbers.map(value, value + target)[1]");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(Map.of("numbers", new long[] {1, 2}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, "map index");
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @Test
+  void canonicalMapIndexUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("numbers.map(value, value + target)[1]");
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, "map index");
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2})).getVal());
+  }
+
+  @Test
+  void canonicalMapIndexPreservesFullTraversalAndLaterFailurePrecedence() {
+    assertResolutionCounts(
+        "numbers.map(value, value == target ? x / y : value + x)[0]",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L, "y", 0L),
+        Map.of("numbers", 1, "target", 2, "x", 2, "y", 1));
+    assertResolutionCounts(
+        "numbers.map(value, value + target)[99]",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L),
+        Map.of("numbers", 1, "target", 3));
+  }
+
+  static Stream<Evaluation> canonicalFilteredMapIndexEvaluations() {
+    Val adaptedNumbers = DefaultTypeAdapter.Instance.nativeToValue(List.of(1L, 2L, 3L));
+    return Stream.of(
+        new Evaluation(
+            "numbers.map(value, value >= target, value + target)[0]",
+            Map.of("numbers", new int[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value != target, value == target)[1]",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value <= target, value * target)[1]",
+            Map.of("numbers", List.of(1L, 2L, 3L), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value != target, value - target)[1]",
+            Map.of("numbers", new Object[] {1L, 2L, 3L}, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value <= target, value == target)[1]",
+            Map.of("numbers", adaptedNumbers, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value + target)[0]",
+            Map.of("numbers", new long[0], "target", 1L)),
+        new Evaluation(
+            "doubles.map(value, value == d, value + d)[0]",
+            Map.of("doubles", new double[] {-0.0d, Double.NaN}, "d", 0.0d)),
+        new Evaluation(
+            "words.map(value, value == wordTarget, value + s)[1]",
+            Map.of("words", new String[] {"cel", "other", "cel"}, "wordTarget", "cel", "s", "!")),
+        new Evaluation(
+            "flags.map(value, value == b, !value)[0]",
+            Map.of("flags", new Boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "flags.map(value, value == b, !value)[0]",
+            Map.of("flags", new boolean[] {false, true}, "b", true)),
+        new Evaluation(
+            "numbers.map(value, value > target, null)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L)),
+        new Evaluation(
+            "numbers.filter(value, value >= target)[1]",
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 2L)),
+        new Evaluation(
+            "words.filter(value, value == wordTarget)[0]",
+            Map.of("words", new String[] {"other", "cel"}, "wordTarget", "cel")),
+        new Evaluation(
+            "numbers.map(value, value >= target, b ? value : x)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "b", false, "x", "not an int")),
+        new Evaluation(
+            "numbers.map(value, value >= target, value == target ? x : value)[1]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L, "x", "not an int")),
+        new Evaluation(
+            "numbers.map(value, value >= target, value == target ? x : value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", "not an int")),
+        new Evaluation(
+            "numbers.map(value, value > target, x / y)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 99L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value > 0, value == target ? x / y : value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "x", 1L, "y", 0L)),
+        new Evaluation(
+            "numbers.map(value, value == target ? b : true, value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", newErr("predicate"))),
+        new Evaluation(
+            "numbers.map(value, value == target ? b : true, value)[0]",
+            Map.of("numbers", new long[] {1, 2}, "target", 2L, "b", unknownOf(225L))),
+        new Evaluation(
+            "numbers.filter(value, b)[0]",
+            Map.of("numbers", new Object[] {newErr("element"), 2L}, "b", true)),
+        new Evaluation(
+            "numbers.filter(value, b)[0]",
+            Map.of("numbers", new Object[] {unknownOf(226L), 2L}, "b", true)),
+        new Evaluation(
+            "numbers.filter(value, b)[0]",
+            Map.of("numbers", new Object[] {newErr("element")}, "b", false)),
+        new Evaluation(
+            "flags.filter(value, value)[0]",
+            Map.of("flags", new Object[] {newErr("predicate"), true})),
+        new Evaluation(
+            "flags.filter(value, value)[0]", Map.of("flags", new Object[] {unknownOf(227L), true})),
+        new Evaluation(
+            "flags.filter(value, value)[0]", Map.of("flags", new Object[] {"not a bool"})),
+        new Evaluation(
+            "words.map(value, b, value)[0]",
+            Map.of("words", new String[] {null, "cel"}, "b", true)),
+        new Evaluation(
+            "words.map(value, b, value)[1]",
+            Map.of("words", new String[] {null, "cel"}, "b", true)),
+        new Evaluation(
+            "words.map(value, b, value + s)[0]",
+            Map.of("words", new String[] {"cel", null}, "b", true, "s", "!")),
+        new Evaluation(
+            "numbers.map(x, x >= target, x + target)[1]",
+            Map.of("numbers", new long[] {1, 2, 3}, "x", 99L, "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value + target)[0]",
+            Map.of("numbers", newErr("range"), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value + target)[0]",
+            Map.of("numbers", unknownOf(228L), "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value)[0]",
+            Map.of("numbers", "not a list", "target", 2L)),
+        new Evaluation(
+            "numbers.map(value, value == target, value)[0]", Map.of("numbers", new long[] {1, 2})),
+        new Evaluation(
+            "numbers.map(value, b, value + target)[0]",
+            Map.of("numbers", new long[] {1, 2}, "b", true)),
+        new Evaluation(
+            "numbers.map(value, value > target, value)[-1]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value > target, value)[99]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L)),
+        new Evaluation(
+            "numbers.map(value, value > target, value)[2147483647]",
+            Map.of("numbers", new long[] {1, 2}, "target", 1L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalFilteredMapIndexEvaluations")
+  void evaluatesCanonicalFilteredMapIndex(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void canonicalFilteredMapIndexMatchesCurrentFoldPartialActivationScope() {
+    Ast ast = compile("numbers.map(value, value >= target, value + target)[1]");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Prog interpreterProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    Object vars =
+        partialVars(
+            Map.of("numbers", new long[] {1, 2, 3}, "target", 2L), attributePattern("target"));
+
+    assertIntegratedPlan(nativeProgram, "filtered map index");
+    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    // Only partial evaluation applies the unknown patterns.
+    assertUnknownVariable(ast, vars, "target");
+  }
+
+  @Test
+  void canonicalFilteredMapIndexUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("numbers.filter(value, value >= target)[1]");
+    Prog nativeProgram = (Prog) env.program(ast, globals(Map.of("target", 2L)));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(Map.of("target", 2L)), evalOptions(OptDisableNativeEval));
+
+    assertIntegratedPlan(nativeProgram, "filtered map index");
+    assertEquivalent(
+        nativeProgram.eval(Map.of("numbers", new long[] {1, 2, 3})).getVal(),
+        interpreterProgram.eval(Map.of("numbers", new long[] {1, 2, 3})).getVal());
+  }
+
+  @Test
+  void canonicalFilteredMapIndexPreservesOrderingSuppressionAndAcceptedPositions() {
+    assertResolutionCounts(
+        "numbers.map(value, value <= target, value == target ? x / y : value + x)[0]",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L, "y", 0L),
+        Map.of("numbers", 1, "target", 4, "x", 2, "y", 1));
+    assertResolutionCounts(
+        "numbers.map(value, value <= target, value + x)[99]",
+        Map.of("numbers", new long[] {1L, 2L, 3L}, "target", 2L, "x", 1L),
+        Map.of("numbers", 1, "target", 3, "x", 2));
+    assertResolutionCounts(
+        "numbers.map(value, value > target, value + x)[0]",
+        Map.of("numbers", new long[] {1L, 2L}, "target", 99L, "x", 1L),
+        Map.of("numbers", 1, "target", 2, "x", 0));
+  }
+
+  static Stream<Evaluation> canonicalMappedStringMembershipEvaluations() {
+    return Stream.of(
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", new String[] {"zero", "cel", "last"})),
+        new Evaluation(
+            "wordTarget in words.map(value, value + s)",
+            Map.of("wordTarget", "cel!", "words", new String[] {"zero", "cel", "last"}, "s", "!")),
+        new Evaluation(
+            "wordTarget in numbers.map(value, value == target ? s : key)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "numbers",
+                new long[] {1, 2, 3},
+                "target",
+                2L,
+                "s",
+                "cel",
+                "key",
+                "other")),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", new String[0])),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "s",
+                newErr("later transform"))),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                newErr("needle"),
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "s",
+                newErr("later transform"))),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                unknownOf(229L),
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "s",
+                newErr("later transform"))),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", 42L, "words", new String[] {"zero", "cel"})),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                42L,
+                "words",
+                new String[] {"zero", "later"},
+                "key",
+                "later",
+                "s",
+                newErr("later transform"))),
+        new Evaluation(
+            "wordTarget in words.map(value, b ? value : s)",
+            Map.of(
+                "wordTarget", "cel", "words", new String[] {"zero", "cel"}, "b", false, "s", 42L)),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "s",
+                42L)),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"first", "cel"},
+                "key",
+                "first",
+                "s",
+                42L)),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", new Object[] {stringOf(null), "cel"})),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", newErr("range"))),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", unknownOf(230L))),
+        new Evaluation(
+            "wordTarget in words.map(value, value)",
+            Map.of("wordTarget", "cel", "words", "not a list")),
+        new Evaluation("wordTarget in words.map(value, value)", Map.of("wordTarget", "cel")),
+        new Evaluation(
+            "wordTarget in words.map(value, value + s)",
+            Map.of("wordTarget", "cel", "words", new String[] {"zero", "cel"})),
+        new Evaluation(
+            "wordTarget in words.map(value, value != key, value + s)",
+            Map.of(
+                "wordTarget",
+                "cel!",
+                "words",
+                new String[] {"zero", "skip", "cel"},
+                "key",
+                "skip",
+                "s",
+                "!")),
+        new Evaluation(
+            "wordTarget in words.filter(value, value != key)",
+            Map.of(
+                "wordTarget", "cel", "words", new String[] {"zero", "skip", "cel"}, "key", "skip")),
+        new Evaluation(
+            "wordTarget in words.map(value, false, s)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"zero", "cel"},
+                "s",
+                newErr("suppressed transform"))),
+        new Evaluation(
+            "wordTarget in words.map(value, value == key ? b : true, value)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "b",
+                newErr("later predicate"))),
+        new Evaluation(
+            "wordTarget in words.map(value, true, value == key ? s : value)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new String[] {"cel", "later"},
+                "key",
+                "later",
+                "s",
+                newErr("later transform"))),
+        new Evaluation(
+            "wordTarget in words.filter(value, b)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new Object[] {newErr("suppressed element")},
+                "b",
+                false)),
+        new Evaluation(
+            "wordTarget in words.filter(value, b)",
+            Map.of(
+                "wordTarget",
+                "cel",
+                "words",
+                new Object[] {newErr("accepted element")},
+                "b",
+                true)),
+        new Evaluation(
+            "wordTarget in words.map(value, b, value)",
+            Map.of("wordTarget", "cel", "words", new String[] {"zero", "cel"}, "b", "not a bool")),
+        new Evaluation(
+            "wordTarget in words.map(value, b, value)",
+            Map.of(
+                "wordTarget", "cel", "words", new String[] {"zero", "cel"}, "b", unknownOf(231L))),
+        new Evaluation(
+            "wordTarget in words.map(value, b, value)",
+            Map.of(
+                "wordTarget",
+                newErr("needle"),
+                "words",
+                new String[] {"zero", "cel"},
+                "b",
+                newErr("predicate"))),
+        new Evaluation(
+            "wordTarget in words.filter(value, b)",
+            Map.of("wordTarget", "cel", "words", new Object[] {stringOf(null), "cel"}, "b", true)),
+        new Evaluation(
+            "wordTarget in words.filter(value, b)",
+            Map.of("wordTarget", "cel", "words", new Object[] {42L, "cel"}, "b", true)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("canonicalMappedStringMembershipEvaluations")
+  void evaluatesCanonicalMappedStringMembership(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void nullBackedStringNeedleUsesTheCurrentMappedMembershipCompatibilityPath() {
+    Programs programs = programs("wordTarget in words.map(value, value)");
+    Object input = Map.of("wordTarget", stringOf(null), "words", new String[] {"zero", "cel"});
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isNotNull();
+    assertThat(interpreterFailure).isNotNull();
+    assertThat(nativeFailure.getClass()).isEqualTo(interpreterFailure.getClass());
+    assertThat(nativeFailure.getMessage()).isEqualTo(interpreterFailure.getMessage());
+  }
+
+  @Test
+  void canonicalMappedStringMembershipMatchesCurrentFoldPartialActivationScope() {
+    Object input =
+        partialVars(
+            Map.of("wordTarget", "cel!", "words", new String[] {"zero", "cel"}, "s", "!"),
+            attributePattern("s"));
+
+    assertExpression("wordTarget in words.map(value, value + s)", input);
+    assertUnknownVariable(compile("wordTarget in words.map(value, value + s)"), input, "s");
+  }
+
+  @Test
+  void canonicalMappedStringMembershipUsesDefaultVariablesThroughTheCurrentFoldHierarchy() {
+    Ast ast = compile("wordTarget in words.map(value, value != key, value + s)");
+    Map<String, Object> defaults = Map.of("key", "skip", "s", "!");
+    Prog nativeProgram = (Prog) env.program(ast, globals(defaults));
+    Prog interpreterProgram =
+        (Prog) env.program(ast, globals(defaults), evalOptions(OptDisableNativeEval));
+    Map<String, Object> input =
+        Map.of("wordTarget", "cel!", "words", new String[] {"zero", "skip", "cel"});
+
+    assertIntegratedPlan(nativeProgram, "mapped string membership with default variables");
+    assertEquivalent(nativeProgram.eval(input).getVal(), interpreterProgram.eval(input).getVal());
+  }
+
+  @Test
+  void canonicalMappedStringMembershipPreservesOperandAndCompleteTraversalOrdering() {
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    Programs programs = programs("wordTarget in words.map(value, value + s)");
+    ActivationFunction nativeActivation =
+        orderedMappedStringMembershipActivation(nativeOrder, "cel!", new String[] {"zero", "cel"});
+    ActivationFunction interpreterActivation =
+        orderedMappedStringMembershipActivation(
+            interpreterOrder, "cel!", new String[] {"zero", "cel"});
+
+    assertEquivalent(
+        programs.nativeProgram.eval(nativeActivation).getVal(),
+        programs.interpreterProgram.eval(interpreterActivation).getVal());
+    assertThat(nativeOrder).containsExactly("wordTarget", "words", "s", "s");
+    assertThat(interpreterOrder).containsExactlyElementsOf(nativeOrder);
+
+    assertResolutionCounts(
+        "wordTarget in words.map(value, value == key ? s : value)",
+        Map.of(
+            "wordTarget",
+            "cel",
+            "words",
+            new String[] {"cel", "other", "last"},
+            "key",
+            "other",
+            "s",
+            "mapped"),
+        Map.of("wordTarget", 1, "words", 1, "key", 3, "s", 1));
+    assertResolutionCounts(
+        "wordTarget in words.map(value, value != key, value + s)",
+        Map.of(
+            "wordTarget",
+            "cel!",
+            "words",
+            new String[] {"zero", "skip", "cel"},
+            "key",
+            "skip",
+            "s",
+            "!"),
+        Map.of("wordTarget", 1, "words", 1, "key", 3, "s", 2));
+  }
+
+  @Test
+  void nonCanonicalOrUnsupportedComprehensionsStayOnTheCurrentEvaluator() {
+    for (String expression :
+        List.of(
+            "[1, 2, 3].exists(value, value == target)",
+            "[1, 2, 3].all(value, value > 0)",
+            "[1, 2, 3].exists_one(value, value == target)",
+            "numbers.exists(value, string(value) == s)",
+            "numbers.all(value, string(value) == s)",
+            "numbers.exists_one(value, string(value) == s)",
+            "numbers.exists(value, numbers.exists(other, other == value))",
+            "numbers.all(value, numbers.all(other, other == value))",
+            "numbers.exists_one(value, numbers.exists_one(other, other == value))",
+            "numbers.exists(index, value, value == target)",
+            "numbers.all(index, value, value == target)",
+            "numbers.exists_one(index, value, value == target)",
+            "numbers.filter(value, value == target)",
+            "size([1, 2, 3].filter(value, value == target))",
+            "size(numbers.filter(value, string(value) == s))",
+            "numbers.map(value, value + 1)",
+            "size([1, 2, 3].map(value, value + 1))",
+            "size(numbers.map(value, string(value) == s))",
+            "size([1, 2, 3].map(value, value > 0, value + 1))",
+            "size(numbers.map(value, string(value) == s, value + 1))",
+            "size(numbers.map(value, value > 0, string(value) == s))",
+            "[1, 2, 3].map(value, value + 1)[0]",
+            "[1, 2, 3].map(value, value > 0, value + 1)[0]",
+            "numbers.map(value, string(value) == s)[0]",
+            "numbers.map(value, value > 0, string(value))[0]",
+            "numbers.map(value, value + 1)[x]",
+            "numbers.map(value, value > 0, value + 1)[x]",
+            "numbers.exists(value, numbers.map(other, other + value)[0] > 0)",
+            "numbers.exists(value, numbers.map(other, other > value, other + value)[0] > 0)",
+            "numbers.exists(value, size(numbers.map(other, other + value)) > 0)",
+            "numbers.exists(value, size(numbers.map(other, other > value, other + value)) > 0)",
+            "numbers.exists(value, size(numbers.filter(other, other == value)) > 0)",
+            "[1, 2, 3].map(value, value + 1).exists(mapped, mapped == target)",
+            "words.map(value, value + s).exists(mapped, mapped == wordTarget)",
+            "words.map(value, value + s).all(mapped, mapped != wordTarget)",
+            "words.map(value, value + s).exists_one(mapped, mapped == wordTarget)",
+            "words.map(value, value != s, value + s).exists(mapped, mapped == wordTarget)",
+            "words.filter(value, value != s).all(mapped, mapped != wordTarget)",
+            "numbers.map(value, string(value)).exists(mapped, mapped == s)",
+            "numbers.transformList(index, value, value + index)"
+                + ".exists(mapped, mapped == target)",
+            "numbers.map(value, value + 1)"
+                + ".exists(mapped, numbers.exists(other, other == mapped))",
+            "wordTarget in ['zero', 'cel'].map(value, value)",
+            "wordTarget in words.map(value, value).map(other, other)",
+            "wordTarget in words.map(value, string(target))",
+            "target in numbers.map(value, value + 1)",
+            "size(numbers.transformList(index, value, value))")) {
+      Prog program = (Prog) env.program(compile(expression));
+      assertCurrentPlan(program, expression);
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "numbers.exists(value, value == target)",
+        "numbers.all(value, value <= target)",
+        "numbers.exists_one(value, value == target)"
+      })
+  void canonicalQuantifierPlansCanBeEvaluatedConcurrently(String expression) throws Exception {
+    Prog program = (Prog) env.program(compile(expression));
+    assertIntegratedPlan(program, expression);
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(Map.of("numbers", new long[] {target - 1, target}, "target", target))
+                        .getVal()
+                        .booleanValue()));
+      }
+      for (Future<Boolean> result : results) {
+        assertThat(result.get(5, SECONDS)).isTrue();
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "numbers.map(value, value + x).exists(mapped, mapped == target)",
+        "numbers.map(value, value + x).all(mapped, mapped <= target)",
+        "numbers.map(value, value + x).exists_one(mapped, mapped == target)",
+        "numbers.map(value, value > x, value + x).exists(mapped, mapped == target)",
+        "numbers.map(value, value > x, value + x).all(mapped, mapped <= target)",
+        "numbers.filter(value, value > x).exists_one(mapped, mapped == x + 1)"
+      })
+  void canonicalIntMapQuantifierPlansCanBeEvaluatedConcurrently(String expression)
+      throws Exception {
+    Prog program = (Prog) env.program(compile(expression));
+    assertIntegratedPlan(program, expression);
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long argument = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {argument - 1, argument, argument + 1},
+                                "x",
+                                argument,
+                                "target",
+                                argument * 2L + 1L))
+                        .getVal()
+                        .booleanValue()));
+      }
+      for (Future<Boolean> result : results) {
+        assertThat(result.get(5, SECONDS)).isTrue();
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void canonicalFilterSizePlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog program = (Prog) env.program(compile("size(numbers.filter(value, value == target))"));
+    assertIntegratedPlan(program, "filter size");
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Long>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {target - 1, target, target},
+                                "target",
+                                target))
+                        .getVal()
+                        .intValue()));
+      }
+      for (Future<Long> result : results) {
+        assertThat(result.get(5, SECONDS)).isEqualTo(2L);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void canonicalMapSizePlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog program = (Prog) env.program(compile("size(numbers.map(value, value + target))"));
+    assertIntegratedPlan(program, "map size");
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Long>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {target - 1, target, target + 1},
+                                "target",
+                                target))
+                        .getVal()
+                        .intValue()));
+      }
+      for (Future<Long> result : results) {
+        assertThat(result.get(5, SECONDS)).isEqualTo(3L);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void canonicalFilteredMapSizePlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog program =
+        (Prog) env.program(compile("size(numbers.map(value, value >= target, value + target))"));
+    assertIntegratedPlan(program, "filtered map size");
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Long>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {target - 1, target, target + 1},
+                                "target",
+                                target))
+                        .getVal()
+                        .intValue()));
+      }
+      for (Future<Long> result : results) {
+        assertThat(result.get(5, SECONDS)).isEqualTo(2L);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void canonicalMapIndexPlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog program = (Prog) env.program(compile("numbers.map(value, value + target)[1]"));
+    assertIntegratedPlan(program, "map index");
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Long>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {target - 1, target, target + 1},
+                                "target",
+                                target))
+                        .getVal()
+                        .intValue()));
+      }
+      for (int i = 0; i < results.size(); i++) {
+        assertThat(results.get(i).get(5, SECONDS)).isEqualTo((long) i * 2L);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void canonicalFilteredMapIndexPlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog program =
+        (Prog) env.program(compile("numbers.map(value, value >= target, value + target)[1]"));
+    assertIntegratedPlan(program, "filtered map index");
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Long>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long target = i;
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "numbers",
+                                new long[] {target - 1, target, target + 1},
+                                "target",
+                                target))
+                        .getVal()
+                        .intValue()));
+      }
+      for (int i = 0; i < results.size(); i++) {
+        assertThat(results.get(i).get(5, SECONDS)).isEqualTo((long) i * 2L + 1L);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "wordTarget in words.map(value, value + s)",
+        "wordTarget in words.map(value, value != key, value + s)",
+        "wordTarget in words.filter(value, value != key)"
+      })
+  void canonicalMappedStringMembershipPlansCanBeEvaluatedConcurrently(String expression)
+      throws Exception {
+    Prog program = (Prog) env.program(compile(expression));
+    assertIntegratedPlan(program, expression);
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        String target = "value-" + i;
+        String needle = expression.contains(".filter") ? target : target + "!";
+        results.add(
+            executor.submit(
+                () ->
+                    program
+                        .eval(
+                            Map.of(
+                                "wordTarget",
+                                needle,
+                                "words",
+                                new String[] {"skip", target},
+                                "key",
+                                "skip",
+                                "s",
+                                "!"))
+                        .getVal()
+                        .booleanValue()));
+      }
+      for (Future<Boolean> result : results) {
+        assertThat(result.get(5, SECONDS)).isTrue();
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
   @Test
   void adapterExceptionsAreErrorsThatLogicalOperatorsAbsorb() {
     // The default adapter cannot represent Instant.MAX as a CEL timestamp.
@@ -2645,6 +4816,21 @@ class NativePlanTest {
     assertCurrentPlan(interpreterProgram, expression);
     assertThat(nativeProgram.cost()).as(expression).isEqualTo(interpreterProgram.cost());
     return new Programs(nativeProgram, interpreterProgram);
+  }
+
+  /**
+   * Partial evaluation reports exactly the first expression that reads the unknown variable. An
+   * unknown filter decides the step, so a later read in the transformation is not evaluated.
+   */
+  private void assertUnknownVariable(Ast ast, Object vars, String variable) {
+    long id =
+        ast.refMap.entrySet().stream()
+            .filter(reference -> reference.getValue().getName().equals(variable))
+            .mapToLong(Map.Entry::getKey)
+            .min()
+            .orElseThrow();
+    Val result = env.program(ast, evalOptions(OptPartialEval)).eval(vars).getVal();
+    assertThat(result).isEqualTo(UnknownT.unknownOf(id));
   }
 
   private void assertExpression(String expression, Object input) {

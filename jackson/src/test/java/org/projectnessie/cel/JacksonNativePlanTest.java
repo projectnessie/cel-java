@@ -175,6 +175,42 @@ class JacksonNativePlanTest {
   }
 
   @Test
+  void exactAggregateFieldsBecomeNativeSourcesWithoutGetterReplay() {
+    TypeRegistry registry = JacksonRegistry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(AggregateInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(AggregateInput.class.getName()))));
+
+    for (String expression :
+        List.of(
+            "size(input.numbers)",
+            "input.numbers[1]",
+            "input.numbers.exists(number, number == 2)")) {
+      Ast ast = compile(env, expression);
+      Prog enabled = (Prog) env.program(ast);
+      Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      AggregateInput enabledInput = aggregateInput();
+      AggregateInput disabledInput = aggregateInput();
+
+      assertThat(enabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isEqualTo("NativeIsland");
+      assertThat(disabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isNotEqualTo("NativeIsland");
+      assertEquivalent(
+          enabled.eval(Map.of("input", enabledInput)).getVal(),
+          disabled.eval(Map.of("input", disabledInput)).getVal());
+      assertThat(enabledInput.numbersReadCount()).as(expression).isEqualTo(1);
+      assertThat(disabledInput.numbersReadCount()).as(expression).isEqualTo(1);
+    }
+  }
+
+  @Test
   void exactMapFieldsSupportCheckedDynamicStringLookupForEveryScalarKind() {
     TypeRegistry registry = JacksonRegistry.newExactAggregateRegistry();
     Env env =
@@ -465,6 +501,15 @@ class JacksonNativePlanTest {
       return;
     }
     assertThat(actual.value()).isEqualTo(expected.value());
+  }
+
+  private static AggregateInput aggregateInput() {
+    return new AggregateInput(
+        List.of(1L, 2L),
+        List.of(ULong.valueOf(1L), ULong.valueOf(-1L)),
+        Map.of("bits", List.of(3L, 4L)),
+        new LinkedHashSet<>(List.of("first", "second")),
+        Optional.of(List.of(5L, 6L)));
   }
 
   private static DynamicMapInput dynamicMapInput() {

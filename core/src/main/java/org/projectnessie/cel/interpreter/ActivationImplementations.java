@@ -220,7 +220,7 @@ final class VarActivation implements Activation {
    */
   static Object resolveAbsolute(Activation activation, String name) {
     Activation root = activation;
-    while (root instanceof VarActivation) {
+    while (root instanceof VarActivation || root instanceof NativeLoopBinding) {
       root = root.parent();
     }
     return root.resolve(name.substring(1));

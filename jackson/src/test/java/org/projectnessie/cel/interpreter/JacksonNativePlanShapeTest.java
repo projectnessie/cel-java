@@ -81,6 +81,15 @@ class JacksonNativePlanShapeTest {
   }
 
   @Test
+  void keepsObjectListQuantifiersEstablishedWithoutStandardScalarFieldContract() {
+    Interpretable enabled =
+        plan(
+            "input.objectList.all(a1, " + "input.objectList.exists_one(a2, a2.value == a1.value))");
+
+    assertThat(enabled).isExactlyInstanceOf(EvalFold.class);
+  }
+
+  @Test
   void doesNotSpecializeSignedIntegerConstantAgainstDynamicKeyMap() {
     Interpretable enabled = plan("dynamicNumbers[1]");
 

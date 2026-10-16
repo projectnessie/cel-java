@@ -393,6 +393,91 @@ class ExactProtoAggregatePlanTest {
   }
 
   @Test
+  void exactMessageListsUseNestedObjectQuantifiersWithoutWrapperConversion() {
+    TypeRegistry exactRegistry =
+        ProtoTypeRegistry.newExactAggregateRegistry(TestAllTypes.getDefaultInstance());
+    Env exact =
+        newCustomEnv(
+            exactRegistry,
+            List.of(
+                Library.StdLib(),
+                declarations(
+                    Decls.newVar("messages", Decls.newListType(Decls.newObjectType(TYPE))))));
+    String expression =
+        "messages.all(a1, "
+            + "messages.exists_one(a2, "
+            + "a2.single_string == a1.single_string && has(a2.single_string)))";
+    Ast ast = compile(exact, expression);
+    Prog enabled = (Prog) exact.program(ast, evalOptions(OptOptimize));
+    Prog disabled = (Prog) exact.program(ast, evalOptions(OptOptimize, OptDisableNativeEval));
+    List<TestAllTypes> messages =
+        List.of(
+            TestAllTypes.newBuilder().setSingleString("one").build(),
+            TestAllTypes.newBuilder().setSingleString("two").build(),
+            TestAllTypes.newBuilder().setSingleString("three").build());
+
+    assertThat(enabled.interpretable.getClass().getSimpleName()).isEqualTo("NativeIsland");
+    assertThat(disabled.interpretable.getClass().getSimpleName()).isNotEqualTo("NativeIsland");
+    assertEquivalent(
+        enabled.eval(Map.of("messages", messages)).getVal(),
+        disabled.eval(Map.of("messages", messages)).getVal());
+    assertThat(enabled.eval(Map.of("messages", messages)).getVal().booleanValue()).isTrue();
+
+    for (Object invalidElement : List.of(NullSentinel.INSTANCE, BoolT.True, "not a message")) {
+      List<Object> invalid = new ArrayList<>(messages);
+      invalid.set(1, invalidElement == NullSentinel.INSTANCE ? null : invalidElement);
+      Val enabledInvalid = enabled.eval(Map.of("messages", invalid)).getVal();
+      Val disabledInvalid = disabled.eval(Map.of("messages", invalid)).getVal();
+      assertThat(enabledInvalid).isInstanceOf(Err.class);
+      assertThat(disabledInvalid).isInstanceOf(Err.class);
+    }
+
+    Ast allSuppression = compile(exact, "messages.all(a, a.single_string == 'keep')");
+    Program enabledAll = exact.program(allSuppression);
+    Program disabledAll = exact.program(allSuppression, evalOptions(OptDisableNativeEval));
+    List<Object> invalidBeforeFalse =
+        new ArrayList<>(
+            java.util.Arrays.asList(
+                null, TestAllTypes.newBuilder().setSingleString("false").build()));
+    assertEquivalent(
+        enabledAll.eval(Map.of("messages", invalidBeforeFalse)).getVal(),
+        disabledAll.eval(Map.of("messages", invalidBeforeFalse)).getVal());
+    assertThat(enabledAll.eval(Map.of("messages", invalidBeforeFalse)).getVal().booleanValue())
+        .isFalse();
+
+    Ast existsOne = compile(exact, "messages.exists_one(a, a.single_string == 'match')");
+    Program enabledExistsOne = exact.program(existsOne);
+    Program disabledExistsOne = exact.program(existsOne, evalOptions(OptDisableNativeEval));
+    TestAllTypes match = TestAllTypes.newBuilder().setSingleString("match").build();
+    TestAllTypes other = TestAllTypes.newBuilder().setSingleString("other").build();
+    for (List<Object> invalidAroundMatch :
+        List.of(
+            new ArrayList<Object>(java.util.Arrays.asList(null, match, other)),
+            new ArrayList<Object>(java.util.Arrays.asList(match, null, other)))) {
+      assertThat(enabledExistsOne.eval(Map.of("messages", invalidAroundMatch)).getVal())
+          .isInstanceOf(Err.class);
+      assertThat(disabledExistsOne.eval(Map.of("messages", invalidAroundMatch)).getVal())
+          .isInstanceOf(Err.class);
+    }
+
+    Env general =
+        newCustomEnv(
+            ProtoTypeRegistry.newRegistry(TestAllTypes.getDefaultInstance()),
+            List.of(
+                Library.StdLib(),
+                declarations(
+                    Decls.newVar("messages", Decls.newListType(Decls.newObjectType(TYPE))))));
+    Prog generalProgram =
+        (Prog) general.program(compile(general, expression), evalOptions(OptOptimize));
+    assertThat(generalProgram.interpretable.getClass().getSimpleName())
+        .isNotEqualTo("NativeIsland");
+  }
+
+  private enum NullSentinel {
+    INSTANCE
+  }
+
+  @Test
   void repeatedFieldBoundsAndEmptySizeAgreeWithEstablishedEvaluation() throws Exception {
     TestAllTypes generated =
         TestAllTypes.newBuilder().addAllRepeatedInt64(List.of(1L, 2L, 3L)).build();

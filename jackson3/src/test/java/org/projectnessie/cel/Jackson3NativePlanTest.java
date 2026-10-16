@@ -15,6 +15,7 @@
  */
 package org.projectnessie.cel;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.projectnessie.cel.CEL.attributePattern;
 import static org.projectnessie.cel.CEL.partialVars;
@@ -28,12 +29,16 @@ import static org.projectnessie.cel.EvalOption.OptPartialEval;
 import static org.projectnessie.cel.ProgramOption.evalOptions;
 
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.checker.Decls;
@@ -41,6 +46,7 @@ import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.NullT;
+import org.projectnessie.cel.common.types.UnknownT;
 import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
 import org.projectnessie.cel.common.types.ref.ExactAggregateTypeAdapter;
 import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
@@ -238,6 +244,132 @@ class Jackson3NativePlanTest {
     assertThat(result.booleanValue()).isTrue();
     assertThat(input.numbersReadCount()).isEqualTo(2);
     assertThat(input.optionalNumbersReadCount()).isEqualTo(2);
+  }
+
+  @Test
+  @SuppressWarnings("resource")
+  void exactObjectListNestedQuantifiersPreserveAccessOrderPartialAndConcurrentEvaluation()
+      throws Exception {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(ObservedAddress.class),
+            declarations(
+                Decls.newVar(
+                    "self",
+                    Decls.newListType(Decls.newObjectType(ObservedAddress.class.getName())))));
+    Ast ast =
+        compile(
+            env,
+            "self.all(a1, a1.type == 'IPAddress' && has(a1.value)"
+                + " ? self.exists_one(a2, a2.type == a1.type"
+                + " && has(a2.value) && a2.value == a1.value) : true)");
+    Prog enabled = (Prog) env.program(ast);
+    Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    List<String> enabledEvents = new ArrayList<>();
+    List<String> disabledEvents = new ArrayList<>();
+
+    Val enabledResult = enabled.eval(Map.of("self", observedAddresses(enabledEvents))).getVal();
+    Val disabledResult = disabled.eval(Map.of("self", observedAddresses(disabledEvents))).getVal();
+
+    assertThat(enabled.interpretable.getClass().getSimpleName()).isEqualTo("NativeIsland");
+    assertThat(disabled.interpretable.getClass().getSimpleName()).isNotEqualTo("NativeIsland");
+    assertEquivalent(enabledResult, disabledResult);
+    assertThat(enabledResult.booleanValue()).isTrue();
+    assertThat(enabledEvents).hasSize(29).containsExactlyElementsOf(disabledEvents);
+
+    Prog partialEnabled = (Prog) env.program(ast, evalOptions(OptPartialEval));
+    Prog partialDisabled =
+        (Prog) env.program(ast, evalOptions(OptPartialEval, OptDisableNativeEval));
+    for (String unknownVariable : List.of("self", "unrelated")) {
+      List<String> partialEnabledEvents = new ArrayList<>();
+      List<String> partialDisabledEvents = new ArrayList<>();
+      Val partialEnabledResult =
+          partialEnabled
+              .eval(
+                  partialVars(
+                      Map.of("self", observedAddresses(partialEnabledEvents)),
+                      attributePattern(unknownVariable)))
+              .getVal();
+      Val partialDisabledResult =
+          partialDisabled
+              .eval(
+                  partialVars(
+                      Map.of("self", observedAddresses(partialDisabledEvents)),
+                      attributePattern(unknownVariable)))
+              .getVal();
+
+      assertEquivalent(partialEnabledResult, partialDisabledResult);
+      assertThat(partialEnabledEvents)
+          .as(unknownVariable)
+          .containsExactlyElementsOf(partialDisabledEvents);
+      if (unknownVariable.equals("self")) {
+        assertThat(partialEnabledResult).isInstanceOf(UnknownT.class);
+        assertThat(partialEnabledEvents).isEmpty();
+      } else {
+        assertThat(partialEnabledResult.booleanValue()).isTrue();
+        assertThat(partialEnabledEvents).hasSize(29);
+      }
+    }
+
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> concurrentResults = new ArrayList<>();
+      for (int i = 0; i < 100; i++) {
+        boolean unique = (i & 1) == 0;
+        concurrentResults.add(
+            executor.submit(
+                () ->
+                    enabled
+                        .eval(Map.of("self", observedAddresses(new ArrayList<>(), unique)))
+                        .getVal()
+                        .booleanValue()));
+      }
+      for (int i = 0; i < concurrentResults.size(); i++) {
+        assertThat(concurrentResults.get(i).get(5, SECONDS)).isEqualTo((i & 1) == 0);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @Test
+  void exactAggregateFieldsBecomeNativeSourcesWithoutGetterReplay() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(AggregateInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(AggregateInput.class.getName()))));
+
+    for (String expression :
+        List.of(
+            "size(input.numbers)",
+            "input.numbers[1]",
+            "input.numbers.exists(number, number == 2)")) {
+      Ast ast = compile(env, expression);
+      Prog enabled = (Prog) env.program(ast);
+      Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      AggregateInput enabledInput = aggregateInput();
+      AggregateInput disabledInput = aggregateInput();
+
+      assertThat(enabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isEqualTo("NativeIsland");
+      assertThat(disabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isNotEqualTo("NativeIsland");
+      assertEquivalent(
+          enabled.eval(Map.of("input", enabledInput)).getVal(),
+          disabled.eval(Map.of("input", disabledInput)).getVal());
+      assertThat(enabledInput.numbersReadCount()).as(expression).isEqualTo(1);
+      assertThat(disabledInput.numbersReadCount()).as(expression).isEqualTo(1);
+    }
   }
 
   @Test
@@ -553,6 +685,26 @@ class Jackson3NativePlanTest {
     return result;
   }
 
+  private static AggregateInput aggregateInput() {
+    return new AggregateInput(
+        List.of(1L, 2L),
+        List.of(ULong.valueOf(1L), ULong.valueOf(-1L)),
+        Map.of("bits", List.of(3L, 4L)),
+        new LinkedHashSet<>(List.of("first", "second")),
+        Optional.of(List.of(5L, 6L)));
+  }
+
+  private static List<ObservedAddress> observedAddresses(List<String> events) {
+    return observedAddresses(events, true);
+  }
+
+  private static List<ObservedAddress> observedAddresses(List<String> events, boolean unique) {
+    return List.of(
+        new ObservedAddress("first", "IPAddress", "192.0.2.1", events),
+        new ObservedAddress("other", "Hostname", "example.test", events),
+        new ObservedAddress("last", "IPAddress", unique ? "192.0.2.2" : "192.0.2.1", events));
+  }
+
   private static DynamicMapInput dynamicMapInput() {
     return new DynamicMapInput(
         Map.of("one", true),
@@ -621,6 +773,31 @@ class Jackson3NativePlanTest {
 
     int valueReadCount() {
       return valueReadCount;
+    }
+  }
+
+  @SuppressWarnings({"unused", "ClassCanBeRecord"})
+  public static final class ObservedAddress {
+    private final String id;
+    private final String type;
+    private final String value;
+    private final List<String> events;
+
+    public ObservedAddress(String id, String type, String value, List<String> events) {
+      this.id = id;
+      this.type = type;
+      this.value = value;
+      this.events = events;
+    }
+
+    public String getType() {
+      events.add(id + ".type");
+      return type;
+    }
+
+    public String getValue() {
+      events.add(id + ".value");
+      return value;
     }
   }
 

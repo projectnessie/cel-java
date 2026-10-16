@@ -307,6 +307,120 @@ final class NativeListSources {
     NativeSupport.nullValue(adapter, selected);
   }
 
+  static boolean traverseResolved(
+      NativeListSourceCapability source,
+      Object raw,
+      NativeScalarKind elementKind,
+      NativeLoopBinding binding,
+      NativeScalarLoopConsumer consumer) {
+    return traverseResolved(source, raw, elementKind, binding, consumer, true);
+  }
+
+  static boolean traverseResolved(
+      NativeListSourceCapability source,
+      Object raw,
+      NativeScalarKind elementKind,
+      NativeLoopBinding binding,
+      NativeScalarLoopConsumer consumer,
+      boolean prepareCapacity) {
+    if (source.exactListSource() && !source.directListRepresentation(raw)) {
+      return NativeScalarLoopKernel.evaluateMaterialized(
+          materializedList(source, raw), binding, consumer, prepareCapacity);
+    }
+    if (elementKind == NativeScalarKind.INT && raw instanceof int[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (int value : values) {
+        binding.setInt(value);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (elementKind == NativeScalarKind.INT && raw instanceof long[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (long value : values) {
+        binding.setInt(value);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (source.exactListSource()
+        && elementKind == NativeScalarKind.UINT
+        && raw instanceof long[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (long value : values) {
+        binding.setUint(value);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (elementKind == NativeScalarKind.DOUBLE && raw instanceof double[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (double value : values) {
+        binding.setDouble(value);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (elementKind == NativeScalarKind.STRING && raw instanceof String[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (String value : values) {
+        if (value != null || !source.exactListSource()) {
+          binding.setString(value);
+        } else {
+          binding.setObject(source.materializeResolvedElement(null));
+        }
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (raw instanceof Object[] values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.length);
+      }
+      for (Object value : values) {
+        setBindingValue(binding, elementKind, value, source);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (source.exactListSource() && raw instanceof Collection<?> values) {
+      if (prepareCapacity) {
+        consumer.prepareCapacity(values.size());
+      }
+      for (Object value : values) {
+        setBindingValue(binding, elementKind, value, source);
+        if (consumer.test(binding)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return NativeScalarLoopKernel.evaluateMaterialized(
+        materializedList(source, raw), binding, consumer, prepareCapacity);
+  }
+
   private static Object selected(
       NativeListSourceCapability source, Object raw, int index, boolean directArrayAccess) {
     try {
@@ -398,6 +512,62 @@ final class NativeListSources {
       return values.length;
     }
     return raw instanceof Object[] values ? values.length : -1;
+  }
+
+  private static void setBindingValue(
+      NativeLoopBinding binding,
+      NativeScalarKind kind,
+      Object value,
+      NativeListSourceCapability source) {
+    if (source.exactListSource()) {
+      switch (kind) {
+        case INT -> {
+          if (value instanceof Byte
+              || value instanceof Short
+              || value instanceof Integer
+              || value instanceof Long) {
+            binding.setInt(((Number) value).longValue());
+            return;
+          }
+        }
+        case UINT -> {
+          if (value instanceof Long bits) {
+            binding.setUint(bits);
+            return;
+          }
+          if (value instanceof ULong unsigned) {
+            binding.setUint(unsigned.longValue());
+            return;
+          }
+        }
+        case DOUBLE -> {
+          if (value instanceof Float || value instanceof Double) {
+            binding.setDouble(((Number) value).doubleValue());
+            return;
+          }
+        }
+        case STRING -> {
+          if (value instanceof String string) {
+            binding.setString(string);
+            return;
+          }
+        }
+        case BOOLEAN -> {
+          if (value instanceof Boolean) {
+            binding.setObject(value);
+            return;
+          }
+        }
+        case NULL -> {
+          if (value == null) {
+            binding.setObject(null);
+            return;
+          }
+        }
+      }
+      value = source.materializeResolvedElement(value);
+    }
+    binding.setObject(value);
   }
 
   private static void checkIndex(int index, int size) {

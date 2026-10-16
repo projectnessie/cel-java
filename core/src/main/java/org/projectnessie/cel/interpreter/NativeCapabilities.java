@@ -101,3 +101,25 @@ interface NativeStringListLiteralCapability extends NativeScalarListLiteralCapab
 
   boolean evalContains(Activation activation, NativeStringCapability needle);
 }
+
+interface NativeScalarListFoldCapability extends Interpretable {
+  NativeScalarKind elementKind();
+
+  long evalSize(Activation activation);
+
+  boolean evalBooleanAt(Activation activation, int index);
+
+  long evalIntAt(Activation activation, int index);
+
+  long evalUintAt(Activation activation, int index);
+
+  double evalDoubleAt(Activation activation, int index);
+
+  String evalStringAt(Activation activation, int index);
+
+  void evalNullAt(Activation activation, int index);
+
+  boolean evalStringContains(Activation activation, NativeStringCapability needle);
+
+  NativeIntAggregateValues evalIntValues(Activation activation);
+}

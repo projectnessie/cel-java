@@ -72,6 +72,23 @@ class NativeListSourceTest {
   }
 
   @Test
+  void exactSourcesSupportQuantifiersAndMappedFilteredConsumers() {
+    Map<String, Object> input =
+        Map.of(
+            "values",
+            new LinkedHashSet<>(List.of(1L, 2L, 3L)),
+            "uints",
+            List.of(ULong.valueOf(-1L), ULong.valueOf(1L)),
+            "index",
+            0L);
+
+    assertEquivalent("values.exists(v, v == 2)", input);
+    assertEquivalent("values.all(v, v > 0)", input);
+    assertEquivalent("uints.exists(v, v == 18446744073709551615u)", input);
+    assertEquivalent("values.filter(v, v > 1).map(v, v)[0]", input);
+  }
+
+  @Test
   void dynamicIndexResolvesEachOperandOnce() {
     Program nativeProgram = program("values[index]", false);
     AtomicInteger valuesResolutions = new AtomicInteger();

@@ -34,11 +34,16 @@ final class PartialActivations {
       if (current instanceof PartialActivation partial) {
         return partial;
       }
-      if (!(current instanceof VarActivation scope)) {
+      String local;
+      if (current instanceof VarActivation scope) {
+        local = scope.name;
+      } else if (current instanceof NativeLoopBinding binding) {
+        local = binding.variable();
+      } else {
         return null;
       }
       for (String name : names) {
-        if (name.equals(scope.name)) {
+        if (name.equals(local)) {
           return null;
         }
       }

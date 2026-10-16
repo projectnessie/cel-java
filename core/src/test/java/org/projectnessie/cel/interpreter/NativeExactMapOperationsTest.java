@@ -672,6 +672,70 @@ class NativeExactMapOperationsTest {
   }
 
   @Test
+  void exactMapKeyQuantifiersTraverseWithoutMaterializingTheMap() {
+    Map<String, Object> input = input();
+
+    assertThat(assertEquivalent("ints.exists(key, key == 'one')", input).booleanValue()).isTrue();
+    assertThat(assertEquivalent("ints.exists(key, key == 'missing')", input).booleanValue())
+        .isFalse();
+    assertThat(assertEquivalent("ints.all(key, key != 'missing')", input).booleanValue()).isTrue();
+    assertThat(assertEquivalent("ints.exists_one(key, key == 'one')", input).booleanValue())
+        .isTrue();
+
+    for (String expression :
+        List.of(
+            "ints.exists(key, key == 'one')",
+            "ints.all(key, key != 'missing')",
+            "ints.exists_one(key, key == 'one')")) {
+      Plans plans = plans(expression, true);
+      assertThat(plans.enabled()).as(expression).isInstanceOf(NativeIsland.class);
+      assertThat(((NativeIsland) plans.enabled()).root())
+          .as(expression)
+          .isInstanceOf(NativeMapQuantifierFold.class);
+      assertThat(plans.established()).as(expression).isNotInstanceOf(NativeIsland.class);
+    }
+  }
+
+  @Test
+  void exactMapEntryQuantifiersBindKeyAndValueByName() {
+    Map<String, Object> input = input();
+
+    assertThat(
+            assertEquivalent("ints.exists(key, value, key == 'one' && value == 1)", input)
+                .booleanValue())
+        .isTrue();
+    assertThat(
+            assertEquivalent("ints.all(key, value, value > 0 && key != 'missing')", input)
+                .booleanValue())
+        .isTrue();
+    assertThat(assertEquivalent("ints.exists_one(key, value, value == 2)", input).booleanValue())
+        .isTrue();
+    assertThat(assertEquivalent("nulls.exists(key, value, value == null)", input).booleanValue())
+        .isTrue();
+  }
+
+  @Test
+  void exactMapQuantifierSourceResolvesOnce() {
+    AtomicInteger resolutions = new AtomicInteger();
+    ActivationFunction activation =
+        name -> {
+          if (name.equals("ints")) {
+            resolutions.incrementAndGet();
+            return Map.of("one", 1L, "two", 2L);
+          }
+          return ActivationFunction.ABSENT;
+        };
+
+    assertThat(
+            program("ints.exists(key, value, key == 'two' && value == 2)", false)
+                .eval(activation)
+                .getVal()
+                .booleanValue())
+        .isTrue();
+    assertThat(resolutions).hasValue(1);
+  }
+
+  @Test
   void successfulEmbeddedValuesAreRejectedByTheExactContract() {
     assertThat(program("ints['one']", false).eval(Map.of("ints", Map.of("one", intOf(1)))).getVal())
         .isInstanceOf(Err.class);

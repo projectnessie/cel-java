@@ -15,6 +15,7 @@
  */
 package org.projectnessie.cel.interpreter;
 
+import static java.util.Objects.requireNonNull;
 import static org.projectnessie.cel.common.types.BytesT.bytesOf;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
@@ -92,6 +93,12 @@ final class Planner implements InterpretablePlanner {
   private int planDepth;
   private Expr rootExpr;
   private Set<Long> localVariables;
+  private NativeLocalVariable nativeLocalVariable;
+  private RetainedLoopInputs retainedLoopInputs;
+
+  /** The accumulator and range a comprehension planned before choosing its generic plan. */
+  private record RetainedLoopInputs(
+      long id, Interpretable accumulatorInitial, Interpretable range) {}
 
   Planner(
       Dispatcher disp,
@@ -267,6 +274,17 @@ final class Planner implements InterpretablePlanner {
     // programs keep the attribute shape because custom decorators may inspect attributes.
     if (decorators.length == 0) {
       if (nativeScalarPlanning()) {
+        NativeLocalVariable local = nativeLocalVariable(identName);
+        if (local != null && local.scalarKind != null && local.scalarKind == nativeKind(id)) {
+          return switch (local.scalarKind) {
+            case BOOLEAN -> new NativeBooleanLocalIdent(id, identName, adapter);
+            case INT -> new NativeIntLocalIdent(id, identName, adapter);
+            case UINT -> new NativeUintLocalIdent(id, identName, adapter);
+            case DOUBLE -> new NativeDoubleLocalIdent(id, identName, adapter);
+            case STRING -> new NativeStringLocalIdent(id, identName, adapter);
+            case NULL -> new NativeNullLocalIdent(id, identName, adapter);
+          };
+        }
         if (hasPrimitiveType(id, PrimitiveType.INT64)) {
           return new NativeIntIdent(id, identName, adapter, partialEval());
         }
@@ -399,7 +417,9 @@ final class Planner implements InterpretablePlanner {
     // values.
     if (sel.getTestOnly()) {
       // Return the test only eval expression.
-      return new EvalTestOnly(expr.getId(), asEstablished(op), stringOf(sel.getField()), fieldType);
+      Interpretable established =
+          new EvalTestOnly(expr.getId(), asEstablished(op), stringOf(sel.getField()), fieldType);
+      return specializeObjectLocalPresence(expr, sel, opType, fieldType, established);
     }
     // Build a qualifier.
     boolean rawExactAggregateField = exactAggregateField(expr, opType, fieldType);
@@ -416,7 +436,8 @@ final class Planner implements InterpretablePlanner {
     // Lastly, create a field selection Interpretable.
     if (op instanceof InterpretableAttribute attr) {
       attr.addQualifier(qual);
-      return specializeSelector(expr, opType, fieldType, attr);
+      Interpretable selected = specializeSelector(expr, opType, fieldType, attr);
+      return specializeObjectLocalStringField(expr, sel, opType, fieldType, selected);
     }
 
     InterpretableAttribute relAttr = relativeAttr(op.id(), asEstablished(op));
@@ -424,7 +445,60 @@ final class Planner implements InterpretablePlanner {
       return null;
     }
     relAttr.addQualifier(qual);
-    return specializeSelector(expr, opType, fieldType, relAttr);
+    Interpretable selected = specializeSelector(expr, opType, fieldType, relAttr);
+    return specializeObjectLocalStringField(expr, sel, opType, fieldType, selected);
+  }
+
+  private Interpretable specializeObjectLocalPresence(
+      Expr expr, Select select, Type operandType, FieldType fieldType, Interpretable established) {
+    NativeLocalVariable local = exactObjectLocal(select.getOperand(), operandType);
+    if (local == null
+        || fieldType == null
+        || fieldType.isSet == null
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return established;
+    }
+    return new NativeObjectFieldPresence(
+        expr.getId(), local.name, adapter, fieldType, asEstablished(established));
+  }
+
+  private Interpretable specializeObjectLocalStringField(
+      Expr expr, Select select, Type operandType, FieldType fieldType, Interpretable established) {
+    NativeLocalVariable local = exactObjectLocal(select.getOperand(), operandType);
+    Type checkedType = typeMap.get(expr.getId());
+    if (local == null
+        || fieldType == null
+        || fieldType.getFrom == null
+        || checkedType == null
+        || !checkedType.equals(fieldType.type)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return established;
+    }
+    return new NativeStringObjectField(
+        expr.getId(), local.name, adapter, fieldType, asEstablished(established));
+  }
+
+  private NativeLocalVariable exactObjectLocal(Expr operand, Type operandType) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || decorators.length != 0
+        || provider != adapter
+        || !(provider instanceof StandardScalarFieldProvider)
+        || operandType == null
+        || operandType.getMessageType().isEmpty()
+        || operandType.getMessageType().startsWith("google.protobuf.")
+        || operand.getExprKindCase() != Expr.ExprKindCase.IDENT_EXPR) {
+      return null;
+    }
+    Reference reference = refMap.get(operand.getId());
+    if (reference == null
+        || reference.getValue() != Reference.getDefaultInstance().getValue()
+        || reference.getName().startsWith(".")) {
+      return null;
+    }
+    NativeLocalVariable local = nativeLocalVariable(reference.getName());
+    return local != null && operandType.getMessageType().equals(local.exactObjectType)
+        ? local
+        : null;
   }
 
   private boolean exactAggregateField(Expr expr, Type operandType, FieldType fieldType) {
@@ -672,6 +746,10 @@ final class Planner implements InterpretablePlanner {
       if (literalMembership != null) {
         return literalMembership;
       }
+      Interpretable foldMembership = specializeStringListFoldMembership(expr, resolvedFunc, args);
+      if (foldMembership != null) {
+        return foldMembership;
+      }
       Interpretable membership = specializeTopLevelStringListMembership(expr, resolvedFunc, args);
       if (membership != null) {
         return membership;
@@ -687,6 +765,10 @@ final class Planner implements InterpretablePlanner {
       Interpretable literalSize = specializeScalarListLiteralSize(expr, resolvedFunc, args);
       if (literalSize != null) {
         return literalSize;
+      }
+      Interpretable foldSize = specializeScalarListFoldSize(expr, resolvedFunc, args);
+      if (foldSize != null) {
+        return foldSize;
       }
       Interpretable sourceSize = specializeTopLevelListSize(expr, resolvedFunc, args);
       if (sourceSize != null) {
@@ -1442,6 +1524,10 @@ final class Planner implements InterpretablePlanner {
       if (specialized != opAttr) {
         return specialized;
       }
+      specialized = specializeScalarListFoldIndex(expr, resolvedFunction, op, indConst, opAttr);
+      if (specialized != opAttr) {
+        return specialized;
+      }
       specialized =
           specializeTopLevelListIndex(
               expr, resolvedFunction, operandExpr, opType, op, indConst, opAttr);
@@ -1964,6 +2050,25 @@ final class Planner implements InterpretablePlanner {
         resolvedFunction.implementation);
   }
 
+  private Interpretable specializeScalarListFoldSize(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || (!resolvedFunction.overloadId.equals(Overloads.SizeList)
+            && !resolvedFunction.overloadId.equals(Overloads.SizeListInst))
+        || arguments.length != 1
+        || !(arguments[0] instanceof NativeScalarListFoldCapability)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return null;
+    }
+    return new NativeListFoldSize(
+        expr.getId(),
+        resolvedFunction.fnName,
+        resolvedFunction.overloadId,
+        arguments[0],
+        resolvedFunction.implementation);
+  }
+
   private Interpretable specializeTopLevelListSize(
       Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
     Call call = expr.getCallExpr();
@@ -1986,6 +2091,53 @@ final class Planner implements InterpretablePlanner {
         arguments[0],
         resolvedFunction.implementation,
         source.exactListSource() || nativePlannerOwnedAggregatePlanning());
+  }
+
+  private Interpretable specializeScalarListFoldIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Interpretable operand,
+      InterpretableConst index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.fnName.equals(Operator.Index.id)
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || !(operand instanceof NativeScalarListFoldCapability source)
+        || indexExpression.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR
+        || indexExpression.getConstExpr().getConstantKindCase()
+            != Constant.ConstantKindCase.INT64_VALUE
+        || !hasPrimitiveType(indexExpression.getId(), PrimitiveType.INT64)
+        || nativeKind(typeMap.get(expr.getId())) != source.elementKind()) {
+      return established;
+    }
+    long indexValue = index.value().intValue();
+    if (indexValue < Integer.MIN_VALUE || indexValue > Integer.MAX_VALUE) {
+      return established;
+    }
+    int effectiveIndex = Math.toIntExact(indexValue);
+    return switch (source.elementKind()) {
+      case BOOLEAN ->
+          new NativeBooleanListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+      case INT ->
+          new NativeIntListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+      case UINT ->
+          new NativeUintListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+      case DOUBLE ->
+          new NativeDoubleListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+      case STRING ->
+          new NativeStringListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+      case NULL ->
+          new NativeNullListFoldIndex(
+              expr.getId(), adapter, established.attr(), source, effectiveIndex);
+    };
   }
 
   private Interpretable specializeStringListLiteralMembership(
@@ -2076,6 +2228,32 @@ final class Planner implements InterpretablePlanner {
         ? new NativeExactSetMembership(
             expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation, kind)
         : null;
+  }
+
+  private Interpretable specializeStringListFoldMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[0] instanceof NativeStringCapability)
+        || !(arguments[1] instanceof NativeScalarListFoldCapability source)
+        || source.elementKind() != NativeScalarKind.STRING
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)
+        || !hasPrimitiveType(call.getArgs(0).getId(), PrimitiveType.STRING)) {
+      return null;
+    }
+    Type listType = typeMap.get(call.getArgs(1).getId());
+    if (listType == null
+        || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || listType.getListType().getElemType().getPrimitive() != PrimitiveType.STRING) {
+      return null;
+    }
+    return new NativeStringListFoldMembership(
+        expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation);
   }
 
   /** planCreateList generates a list construction Interpretable. */
@@ -2326,6 +2504,17 @@ final class Planner implements InterpretablePlanner {
   /** planComprehension generates an Interpretable fold operation. */
   Interpretable planComprehension(Expr expr) {
     Comprehension fold = expr.getComprehensionExpr();
+    Interpretable directQuantifier = planDirectQuantifier(expr, fold);
+    if (directQuantifier != null) {
+      return directQuantifier;
+    }
+    // A direct quantifier that does not apply may already have planned the accumulator and range.
+    // Planning them again would double the work for each such quantifier nested in a range.
+    RetainedLoopInputs retained = retainedLoopInputs;
+    retainedLoopInputs = null;
+    if (retained != null && retained.id() != expr.getId()) {
+      retained = null;
+    }
     MacroMapFold macroMapFold = macroMapFold(fold);
     if (macroMapFold != null) {
       Interpretable iterRange = plan(fold.getIterRange());
@@ -2355,36 +2544,15 @@ final class Planner implements InterpretablePlanner {
 
     MacroListFold macroListFold = macroListFold(fold);
     if (macroListFold != null) {
-      Interpretable iterRange = plan(fold.getIterRange());
-      if (iterRange == null) {
-        return null;
-      }
-      Interpretable filter = null;
-      if (macroListFold.filter != null) {
-        filter = plan(macroListFold.filter);
-        if (filter == null) {
-          return null;
-        }
-      }
-      Interpretable transform = plan(macroListFold.transform);
-      if (transform == null) {
-        return null;
-      }
-      return new EvalListFold(
-          expr.getId(),
-          fold.getIterVar(),
-          fold.getIterVar2(),
-          asEstablished(iterRange),
-          asEstablished(filter),
-          asEstablished(transform),
-          adapter);
+      return planMacroListFold(expr, fold, macroListFold);
     }
 
-    Interpretable accu = plan(fold.getAccuInit());
+    Interpretable accu =
+        retained != null ? retained.accumulatorInitial() : plan(fold.getAccuInit());
     if (accu == null) {
       return null;
     }
-    Interpretable iterRange = plan(fold.getIterRange());
+    Interpretable iterRange = retained != null ? retained.range() : plan(fold.getIterRange());
     if (iterRange == null) {
       return null;
     }
@@ -2412,8 +2580,580 @@ final class Planner implements InterpretablePlanner {
         asEstablished(result));
   }
 
+  private Interpretable planMacroListFold(
+      Expr expr, Comprehension fold, MacroListFold macroListFold) {
+    Expr rangeExpression = fold.getIterRange();
+    Interpretable range = plan(rangeExpression);
+    if (range == null) {
+      return null;
+    }
+
+    Type rangeType = typeMap.get(rangeExpression.getId());
+    Type resultType = typeMap.get(expr.getId());
+    NativeScalarKind inputKind =
+        rangeType != null && rangeType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE
+            ? nativeKind(rangeType.getListType().getElemType())
+            : null;
+    NativeScalarKind outputKind =
+        resultType != null && resultType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE
+            ? nativeKind(resultType.getListType().getElemType())
+            : null;
+    NativeListTraversalPlan traversal = retainedListTraversal(rangeExpression, range);
+    boolean candidate =
+        nativeListTraversalPlanning()
+            && fold.getIterVar2().isEmpty()
+            && traversal != null
+            && macroListFoldGlueIsExact(fold)
+            && inputKind != null
+            && inputKind != NativeScalarKind.NULL
+            && outputKind != null;
+
+    NativeLocalVariable previousLocal = nativeLocalVariable;
+    if (candidate) {
+      nativeLocalVariable =
+          NativeLocalVariable.scalar(fold.getIterVar(), inputKind, nativeLocalVariable);
+    }
+    Interpretable filter;
+    Interpretable transform;
+    try {
+      filter = macroListFold.filter != null ? plan(macroListFold.filter) : null;
+      transform = plan(macroListFold.transform);
+    } finally {
+      nativeLocalVariable = previousLocal;
+    }
+    if ((macroListFold.filter != null && filter == null) || transform == null) {
+      return null;
+    }
+
+    Interpretable establishedRange = asEstablished(range);
+    Interpretable establishedFilter = asEstablished(filter);
+    Interpretable establishedTransform = asEstablished(transform);
+    if (candidate
+        && (filter == null || filter instanceof NativeBooleanCapability)
+        && supportsNativeKind(outputKind, transform)) {
+      return new NativeScalarListFold(
+          expr.getId(),
+          fold.getIterVar(),
+          establishedRange,
+          traversal,
+          establishedFilter,
+          establishedTransform,
+          inputKind,
+          (NativeBooleanCapability) filter,
+          transform,
+          outputKind,
+          adapter);
+    }
+    return new EvalListFold(
+        expr.getId(),
+        fold.getIterVar(),
+        fold.getIterVar2(),
+        establishedRange,
+        establishedFilter,
+        establishedTransform,
+        adapter);
+  }
+
+  private static boolean supportsNativeKind(NativeScalarKind kind, Interpretable interpretable) {
+    return switch (kind) {
+      case BOOLEAN -> interpretable instanceof NativeBooleanCapability;
+      case INT -> interpretable instanceof NativeIntCapability;
+      case UINT -> interpretable instanceof NativeUintCapability;
+      case DOUBLE -> interpretable instanceof NativeDoubleCapability;
+      case STRING -> interpretable instanceof NativeStringCapability;
+      case NULL -> interpretable instanceof NativeNullCapability;
+    };
+  }
+
+  private Interpretable planDirectQuantifier(Expr expr, Comprehension fold) {
+    if (!nativeListTraversalPlanning() || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    DirectQuantifierPattern pattern = directQuantifierPattern(fold);
+    if (pattern == null || referencesIdent(pattern.predicate, fold.getAccuVar())) {
+      return null;
+    }
+    Expr rangeExpression = fold.getIterRange();
+    Type rangeType = typeMap.get(rangeExpression.getId());
+    if (rangeType == null) {
+      return null;
+    }
+    if (rangeType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE
+        && !rangeType.getListType().getElemType().getMessageType().isEmpty()) {
+      return planDirectObjectQuantifier(expr, fold, pattern, rangeExpression, rangeType);
+    }
+    if (containsComprehension(pattern.predicate)) {
+      return null;
+    }
+
+    boolean mapRange = rangeType.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE;
+    NativeScalarKind elementKind;
+    NativeScalarKind valueKind = null;
+    if (rangeType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE) {
+      if (!fold.getIterVar2().isEmpty()) {
+        return null;
+      }
+      elementKind = nativeKind(rangeType.getListType().getElemType());
+      if (elementKind == null || elementKind == NativeScalarKind.NULL) {
+        return null;
+      }
+    } else if (mapRange && nativeCertifiedHostAggregatePlanning()) {
+      elementKind = nativeKind(rangeType.getMapType().getKeyType());
+      if (elementKind == null
+          || elementKind == NativeScalarKind.DOUBLE
+          || elementKind == NativeScalarKind.NULL) {
+        return null;
+      }
+      if (!fold.getIterVar2().isEmpty()) {
+        valueKind = nativeKind(rangeType.getMapType().getValueType());
+        if (valueKind == null) {
+          return null;
+        }
+      }
+    } else {
+      return null;
+    }
+
+    Interpretable accumulatorInitial = plan(fold.getAccuInit());
+    Interpretable range = plan(rangeExpression);
+    if (accumulatorInitial == null || range == null) {
+      return null;
+    }
+    if (mapRange
+        && (!(range instanceof NativeMapSourceCapability source) || !source.exactMapSource())) {
+      retainedLoopInputs = new RetainedLoopInputs(expr.getId(), accumulatorInitial, range);
+      return null;
+    }
+
+    NativeLocalVariable previousLocal = nativeLocalVariable;
+    nativeLocalVariable =
+        NativeLocalVariable.scalar(fold.getIterVar(), elementKind, nativeLocalVariable);
+    if (mapRange && !fold.getIterVar2().isEmpty()) {
+      nativeLocalVariable =
+          NativeLocalVariable.scalar(fold.getIterVar2(), valueKind, nativeLocalVariable);
+    }
+    Interpretable condition;
+    Interpretable step;
+    try {
+      condition = plan(fold.getLoopCondition());
+      step = plan(fold.getLoopStep());
+    } finally {
+      nativeLocalVariable = previousLocal;
+    }
+    Interpretable result = plan(fold.getResult());
+    if (condition == null || step == null || result == null) {
+      return null;
+    }
+
+    NativeBooleanCapability predicate = directQuantifierPredicate(pattern, step);
+    Interpretable establishedAccumulator = asEstablished(accumulatorInitial);
+    Interpretable establishedRange = asEstablished(range);
+    Interpretable establishedCondition = asEstablished(condition);
+    Interpretable establishedStep = asEstablished(step);
+    Interpretable establishedResult = asEstablished(result);
+    if (predicate == null
+        || directQuantifierGlueIsNotExact(pattern, fold)
+        || !exactStandardPredicateCalls(pattern.predicate)) {
+      return new EvalFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          fold.getIterVar2(),
+          establishedRange,
+          establishedCondition,
+          establishedStep,
+          establishedResult);
+    }
+    if (mapRange) {
+      NativeMapSourceCapability source = (NativeMapSourceCapability) range;
+      ExactAggregateTypeAdapter exactAdapter = (ExactAggregateTypeAdapter) adapter;
+      CheckedValueMaterializer keyMaterializer =
+          new CheckedValueMaterializer(exactAdapter, rangeType.getMapType().getKeyType());
+      CheckedValueMaterializer valueMaterializer =
+          fold.getIterVar2().isEmpty()
+              ? null
+              : new CheckedValueMaterializer(exactAdapter, rangeType.getMapType().getValueType());
+      NativeMapTraversalPlan traversal =
+          new NativeMapTraversalPlan(
+              source, elementKind, valueKind, keyMaterializer, valueMaterializer);
+      return new NativeMapQuantifierFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          fold.getIterVar2(),
+          establishedRange,
+          traversal,
+          establishedCondition,
+          establishedStep,
+          establishedResult,
+          predicate,
+          pattern.quantifier,
+          pattern.existsOne);
+    }
+    if (range instanceof NativeScalarListFoldCapability mappedSource
+        && mappedSource.elementKind() == NativeScalarKind.INT) {
+      if (pattern.existsOne) {
+        return new NativeIntMappedExistsOneFold(
+            expr.getId(),
+            fold.getAccuVar(),
+            establishedAccumulator,
+            fold.getIterVar(),
+            establishedRange,
+            establishedCondition,
+            establishedStep,
+            establishedResult,
+            predicate);
+      }
+      return new NativeIntMappedQuantifierFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          establishedRange,
+          establishedCondition,
+          establishedStep,
+          establishedResult,
+          predicate,
+          pattern.quantifier);
+    }
+    NativeListTraversalPlan traversal = retainedListTraversal(rangeExpression, range);
+    if (traversal == null) {
+      return new EvalFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          fold.getIterVar2(),
+          establishedRange,
+          establishedCondition,
+          establishedStep,
+          establishedResult);
+    }
+    if (pattern.existsOne) {
+      return new NativeExistsOneFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          establishedRange,
+          traversal,
+          establishedCondition,
+          establishedStep,
+          establishedResult,
+          elementKind,
+          predicate,
+          adapter);
+    }
+    return new NativeQuantifierFold(
+        expr.getId(),
+        fold.getAccuVar(),
+        establishedAccumulator,
+        fold.getIterVar(),
+        establishedRange,
+        traversal,
+        establishedCondition,
+        establishedStep,
+        establishedResult,
+        elementKind,
+        predicate,
+        pattern.quantifier,
+        adapter);
+  }
+
+  private Interpretable planDirectObjectQuantifier(
+      Expr expr,
+      Comprehension fold,
+      DirectQuantifierPattern pattern,
+      Expr rangeExpression,
+      Type rangeType) {
+    Type elementType = rangeType.getListType().getElemType();
+    String messageType = elementType.getMessageType();
+    if (!fold.getIterVar2().isEmpty()
+        || messageType.isEmpty()
+        || messageType.startsWith("google.protobuf.")
+        || (!pattern.existsOne && pattern.quantifier != NativeQuantifier.ALL)
+        || provider != adapter
+        || !(provider instanceof StandardScalarFieldProvider)
+        || !(adapter instanceof ExactAggregateTypeAdapter exactAdapter)) {
+      return null;
+    }
+
+    Interpretable accumulatorInitial = plan(fold.getAccuInit());
+    Interpretable range = plan(rangeExpression);
+    if (accumulatorInitial == null || range == null) {
+      return null;
+    }
+    if (!(range instanceof NativeListSourceCapability source)
+        || !source.exactListSource()
+        || !retainedListSource(rangeExpression, source)) {
+      retainedLoopInputs = new RetainedLoopInputs(expr.getId(), accumulatorInitial, range);
+      return null;
+    }
+
+    NativeLocalVariable previousLocal = nativeLocalVariable;
+    nativeLocalVariable =
+        NativeLocalVariable.exactObject(fold.getIterVar(), messageType, nativeLocalVariable);
+    Interpretable condition;
+    Interpretable step;
+    try {
+      condition = plan(fold.getLoopCondition());
+      step = plan(fold.getLoopStep());
+    } finally {
+      nativeLocalVariable = previousLocal;
+    }
+    Interpretable result = plan(fold.getResult());
+    if (condition == null || step == null || result == null) {
+      return null;
+    }
+
+    NativeBooleanCapability predicate = directQuantifierPredicate(pattern, step);
+    Interpretable establishedAccumulator = asEstablished(accumulatorInitial);
+    Interpretable establishedRange = asEstablished(range);
+    Interpretable establishedCondition = asEstablished(condition);
+    Interpretable establishedStep = asEstablished(step);
+    Interpretable establishedResult = asEstablished(result);
+    if (predicate == null
+        || directQuantifierGlueIsNotExact(pattern, fold)
+        || !exactStandardPredicateCalls(pattern.predicate)) {
+      return new EvalFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          fold.getIterVar2(),
+          establishedRange,
+          establishedCondition,
+          establishedStep,
+          establishedResult);
+    }
+
+    NativeObjectListTraversal traversal =
+        new NativeObjectListTraversal(
+            source, new CheckedValueMaterializer(exactAdapter, elementType));
+    if (pattern.existsOne) {
+      return new NativeObjectExistsOneFold(
+          expr.getId(),
+          fold.getAccuVar(),
+          establishedAccumulator,
+          fold.getIterVar(),
+          establishedRange,
+          traversal,
+          establishedCondition,
+          establishedStep,
+          establishedResult,
+          predicate,
+          adapter);
+    }
+    return new NativeObjectAllFold(
+        expr.getId(),
+        fold.getAccuVar(),
+        establishedAccumulator,
+        fold.getIterVar(),
+        establishedRange,
+        traversal,
+        establishedCondition,
+        establishedStep,
+        establishedResult,
+        predicate,
+        adapter);
+  }
+
+  private boolean exactStandardPredicateCalls(Expr expression) {
+    if (expression.getExprKindCase() == Expr.ExprKindCase.SELECT_EXPR) {
+      return exactStandardPredicateCalls(expression.getSelectExpr().getOperand());
+    }
+    if (expression.getExprKindCase() != Expr.ExprKindCase.CALL_EXPR) {
+      // Nested comprehensions apply this gate independently when they are planned.
+      return true;
+    }
+    if (!exactStandardImplementation(expression)) {
+      return false;
+    }
+    Call call = expression.getCallExpr();
+    if (call.hasTarget() && !exactStandardPredicateCalls(call.getTarget())) {
+      return false;
+    }
+    for (Expr argument : call.getArgsList()) {
+      if (!exactStandardPredicateCalls(argument)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static NativeBooleanCapability directQuantifierPredicate(
+      DirectQuantifierPattern pattern, Interpretable step) {
+    if (pattern.existsOne) {
+      return step instanceof NativeIntConditional conditional ? conditional.condition : null;
+    }
+    if (pattern.quantifier == NativeQuantifier.ALL && step instanceof NativeLogicalAnd logical) {
+      return logical.rhs instanceof NativeBooleanCapability predicate ? predicate : null;
+    }
+    if (pattern.quantifier == NativeQuantifier.EXISTS && step instanceof NativeLogicalOr logical) {
+      return logical.rhs instanceof NativeBooleanCapability predicate ? predicate : null;
+    }
+    return null;
+  }
+
+  private boolean directQuantifierGlueIsNotExact(
+      DirectQuantifierPattern pattern, Comprehension fold) {
+    if (!exactStandardImplementation(fold.getLoopStep())) {
+      return true;
+    }
+    if (pattern.existsOne) {
+      return !exactStandardImplementation(fold.getResult())
+          || !exactStandardImplementation(fold.getLoopStep().getCallExpr().getArgs(1));
+    }
+    Expr condition = fold.getLoopCondition();
+    if (!exactStandardImplementation(condition)) {
+      return true;
+    }
+    return pattern.quantifier == NativeQuantifier.EXISTS
+        && !exactStandardImplementation(condition.getCallExpr().getArgs(0));
+  }
+
+  private boolean macroListFoldGlueIsExact(Comprehension fold) {
+    Expr step = fold.getLoopStep();
+    if (isCall(step, Operator.Conditional.id, 3)) {
+      if (!exactStandardImplementation(step)) {
+        return false;
+      }
+      step = step.getCallExpr().getArgs(1);
+    }
+    return exactStandardImplementation(step);
+  }
+
   private boolean exactStandardImplementation(Expr expression) {
     return StandardOverloadProvenance.isExactStandard(disp, refMap, expression);
+  }
+
+  private DirectQuantifierPattern directQuantifierPattern(Comprehension fold) {
+    String accumulator = fold.getAccuVar();
+    Expr condition = fold.getLoopCondition();
+    Expr step = fold.getLoopStep();
+    if (isIdent(fold.getResult(), accumulator)
+        && isBoolConst(fold.getAccuInit(), true)
+        && matchesCheckedCall(
+            condition, Operator.NotStrictlyFalse.id, Overloads.NotStrictlyFalse, 1)
+        && isIdent(condition.getCallExpr().getArgs(0), accumulator)
+        && matchesCheckedCall(step, Operator.LogicalAnd.id, Overloads.LogicalAnd, 2)
+        && isIdent(step.getCallExpr().getArgs(0), accumulator)) {
+      return new DirectQuantifierPattern(
+          NativeQuantifier.ALL, false, step.getCallExpr().getArgs(1));
+    }
+    if (isIdent(fold.getResult(), accumulator)
+        && isBoolConst(fold.getAccuInit(), false)
+        && matchesCheckedCall(
+            condition, Operator.NotStrictlyFalse.id, Overloads.NotStrictlyFalse, 1)
+        && matchesCheckedCall(
+            condition.getCallExpr().getArgs(0), Operator.LogicalNot.id, Overloads.LogicalNot, 1)
+        && isIdent(condition.getCallExpr().getArgs(0).getCallExpr().getArgs(0), accumulator)
+        && matchesCheckedCall(step, Operator.LogicalOr.id, Overloads.LogicalOr, 2)
+        && isIdent(step.getCallExpr().getArgs(0), accumulator)) {
+      return new DirectQuantifierPattern(
+          NativeQuantifier.EXISTS, false, step.getCallExpr().getArgs(1));
+    }
+    if (isNonIntConst(fold.getAccuInit(), 0)
+        || !isBoolConst(condition, true)
+        || !matchesCheckedCall(fold.getResult(), Operator.Equals.id, Overloads.Equals, 2)
+        || !isIdent(fold.getResult().getCallExpr().getArgs(0), accumulator)
+        || isNonIntConst(fold.getResult().getCallExpr().getArgs(1), 1)
+        || !matchesCheckedCall(step, Operator.Conditional.id, Overloads.Conditional, 3)) {
+      return null;
+    }
+    Call conditional = step.getCallExpr();
+    Expr increment = conditional.getArgs(1);
+    if (!matchesCheckedCall(increment, Operator.Add.id, Overloads.AddInt64, 2)
+        || !isIdent(increment.getCallExpr().getArgs(0), accumulator)
+        || isNonIntConst(increment.getCallExpr().getArgs(1), 1)
+        || !isIdent(conditional.getArgs(2), accumulator)) {
+      return null;
+    }
+    return new DirectQuantifierPattern(null, true, conditional.getArgs(0));
+  }
+
+  private boolean matchesCheckedCall(
+      Expr expression, String function, String overload, int argumentCount) {
+    if (!isCall(expression, function, argumentCount)) {
+      return false;
+    }
+    Reference reference = refMap.get(expression.getId());
+    return reference != null
+        && reference.getOverloadIdCount() == 1
+        && reference.getOverloadId(0).equals(overload);
+  }
+
+  private static MacroMapFold macroMapFold(Comprehension fold) {
+    if (!isEmptyMap(fold.getAccuInit())
+        || !isBoolConst(fold.getLoopCondition(), true)
+        || !isIdent(fold.getResult(), fold.getAccuVar())) {
+      return null;
+    }
+
+    Expr step = fold.getLoopStep();
+    Expr filter = null;
+    if (isCall(step, Operator.Conditional.id, 3)) {
+      Call conditional = step.getCallExpr();
+      if (!isIdent(conditional.getArgs(2), fold.getAccuVar())) {
+        return null;
+      }
+      filter = conditional.getArgs(0);
+      step = conditional.getArgs(1);
+    }
+
+    Expr transform = mapEntryValue(fold.getIterVar(), step);
+    if (transform == null
+        || referencesIdent(transform, fold.getAccuVar())
+        || (filter != null && referencesIdent(filter, fold.getAccuVar()))) {
+      return null;
+    }
+    return new MacroMapFold(filter, transform);
+  }
+
+  private MacroListFold macroListFold(Comprehension fold) {
+    if (!isEmptyList(fold.getAccuInit())
+        || !isBoolConst(fold.getLoopCondition(), true)
+        || !isIdent(fold.getResult(), fold.getAccuVar())) {
+      return null;
+    }
+
+    Expr step = fold.getLoopStep();
+    Expr filter = null;
+    if (matchesCheckedCall(step, Operator.Conditional.id, Overloads.Conditional, 3)) {
+      Call conditional = step.getCallExpr();
+      if (!isIdent(conditional.getArgs(2), fold.getAccuVar())) {
+        return null;
+      }
+      filter = conditional.getArgs(0);
+      step = conditional.getArgs(1);
+    }
+
+    Expr transform = appendedValue(fold.getAccuVar(), step);
+    if (transform == null
+        || referencesIdent(transform, fold.getAccuVar())
+        || (filter != null && referencesIdent(filter, fold.getAccuVar()))) {
+      return null;
+    }
+    return new MacroListFold(filter, transform);
+  }
+
+  private Expr appendedValue(String accuVar, Expr step) {
+    if (!matchesCheckedCall(step, Operator.Add.id, Overloads.AddList, 2)) {
+      return null;
+    }
+    Call add = step.getCallExpr();
+    if (!isIdent(add.getArgs(0), accuVar)) {
+      return null;
+    }
+    Expr list = add.getArgs(1);
+    if (list.getExprKindCase() != Expr.ExprKindCase.LIST_EXPR
+        || list.getListExpr().getElementsCount() != 1
+        || list.getListExpr().getOptionalIndicesCount() != 0) {
+      return null;
+    }
+    return list.getListExpr().getElements(0);
   }
 
   private boolean retainedListSource(Expr expression, NativeListSourceCapability source) {
@@ -2421,6 +3161,144 @@ final class Planner implements InterpretablePlanner {
         || source instanceof NativeMapListIndex
         || source instanceof NativeExactListFieldAttr;
   }
+
+  private NativeListTraversalPlan retainedListTraversal(Expr expression, Interpretable range) {
+    if (range instanceof NativeListSourceCapability source
+        && retainedListSource(expression, source)) {
+      return NativeListTraversalPlan.singleSource(source);
+    }
+    return null;
+  }
+
+  private static boolean isCall(Expr expr, String function, int argCount) {
+    return expr.getExprKindCase() == Expr.ExprKindCase.CALL_EXPR
+        && expr.getCallExpr().getFunction().equals(function)
+        && expr.getCallExpr().getArgsCount() == argCount
+        && !expr.getCallExpr().hasTarget();
+  }
+
+  private static boolean isIdent(Expr expr, String name) {
+    return expr.getExprKindCase() == Expr.ExprKindCase.IDENT_EXPR
+        && expr.getIdentExpr().getName().equals(name);
+  }
+
+  private static boolean isEmptyList(Expr expr) {
+    return expr.getExprKindCase() == Expr.ExprKindCase.LIST_EXPR
+        && expr.getListExpr().getElementsCount() == 0
+        && expr.getListExpr().getOptionalIndicesCount() == 0;
+  }
+
+  private static boolean isEmptyMap(Expr expr) {
+    return expr.getExprKindCase() == Expr.ExprKindCase.STRUCT_EXPR
+        && expr.getStructExpr().getMessageName().isEmpty()
+        && expr.getStructExpr().getEntriesCount() == 0;
+  }
+
+  private static Expr mapEntryValue(String keyVar, Expr step) {
+    if (step.getExprKindCase() != Expr.ExprKindCase.STRUCT_EXPR
+        || !step.getStructExpr().getMessageName().isEmpty()
+        || step.getStructExpr().getEntriesCount() != 1) {
+      return null;
+    }
+    Entry entry = step.getStructExpr().getEntries(0);
+    if (!isIdent(entry.getMapKey(), keyVar)) {
+      return null;
+    }
+    return entry.getValue();
+  }
+
+  private static boolean isBoolConst(Expr expr, boolean value) {
+    return expr.getExprKindCase() == Expr.ExprKindCase.CONST_EXPR
+        && expr.getConstExpr().getConstantKindCase() == Constant.ConstantKindCase.BOOL_VALUE
+        && expr.getConstExpr().getBoolValue() == value;
+  }
+
+  private static boolean isNonIntConst(Expr expr, long value) {
+    return expr.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR
+        || expr.getConstExpr().getConstantKindCase() != Constant.ConstantKindCase.INT64_VALUE
+        || expr.getConstExpr().getInt64Value() != value;
+  }
+
+  private static boolean referencesIdent(Expr expr, String name) {
+    switch (expr.getExprKindCase()) {
+      case IDENT_EXPR:
+        return expr.getIdentExpr().getName().equals(name);
+      case SELECT_EXPR:
+        return referencesIdent(expr.getSelectExpr().getOperand(), name);
+      case CALL_EXPR:
+        Call call = expr.getCallExpr();
+        if (call.hasTarget() && referencesIdent(call.getTarget(), name)) {
+          return true;
+        }
+        for (Expr arg : call.getArgsList()) {
+          if (referencesIdent(arg, name)) {
+            return true;
+          }
+        }
+        return false;
+      case LIST_EXPR:
+        for (Expr elem : expr.getListExpr().getElementsList()) {
+          if (referencesIdent(elem, name)) {
+            return true;
+          }
+        }
+        return false;
+      case STRUCT_EXPR:
+        for (Entry entry : expr.getStructExpr().getEntriesList()) {
+          if (referencesIdent(entry.getValue(), name)) {
+            return true;
+          }
+        }
+        return false;
+      case COMPREHENSION_EXPR:
+        Comprehension comprehension = expr.getComprehensionExpr();
+        return referencesIdent(comprehension.getIterRange(), name)
+            || referencesIdent(comprehension.getAccuInit(), name)
+            || (!comprehension.getIterVar().equals(name)
+                && !comprehension.getIterVar2().equals(name)
+                && !comprehension.getAccuVar().equals(name)
+                && referencesIdent(comprehension.getLoopCondition(), name))
+            || (!comprehension.getIterVar().equals(name)
+                && !comprehension.getIterVar2().equals(name)
+                && !comprehension.getAccuVar().equals(name)
+                && referencesIdent(comprehension.getLoopStep(), name))
+            || (!comprehension.getAccuVar().equals(name)
+                && referencesIdent(comprehension.getResult(), name));
+      default:
+        return false;
+    }
+  }
+
+  private static boolean containsComprehension(Expr expr) {
+    return switch (expr.getExprKindCase()) {
+      case COMPREHENSION_EXPR -> true;
+      case SELECT_EXPR -> containsComprehension(expr.getSelectExpr().getOperand());
+      case CALL_EXPR -> {
+        Expr.Call call = expr.getCallExpr();
+        if (call.hasTarget() && containsComprehension(call.getTarget())) {
+          yield true;
+        }
+        boolean found = false;
+        for (Expr arg : call.getArgsList()) {
+          if (containsComprehension(arg)) {
+            found = true;
+            break;
+          }
+        }
+        yield found;
+      }
+      case LIST_EXPR ->
+          expr.getListExpr().getElementsList().stream().anyMatch(Planner::containsComprehension);
+      case STRUCT_EXPR ->
+          expr.getStructExpr().getEntriesList().stream()
+              .anyMatch(entry -> containsComprehension(entry.getValue()));
+      case IDENT_EXPR, CONST_EXPR, EXPRKIND_NOT_SET -> false;
+    };
+  }
+
+  private record MacroListFold(Expr filter, Expr transform) {}
+
+  private record MacroMapFold(Expr filter, Expr transform) {}
 
   /** planConst generates a constant valued Interpretable. */
   Interpretable planConst(Expr expr) {
@@ -2534,6 +3412,66 @@ final class Planner implements InterpretablePlanner {
    *   <li>The fully-qualified function name matches the string serialized target value.
    * </ul>
    */
+  ResolvedFunction resolveFunction(Expr expr) {
+    // Note: similar logic exists within the `checker/checker.go`. If making changes here
+    // please consider the impact on checker.go and consolidate implementations or mirror code
+    // as appropriate.
+    Call call = expr.getCallExpr();
+    Expr target = call.hasTarget() ? call.getTarget() : null;
+    String fnName = call.getFunction();
+
+    // Checked expressions always have a reference map entry, and _should_ have the fully
+    // qualified
+    // function name as the fnName value.
+    Reference oRef = refMap.get(expr.getId());
+    if (oRef != null) {
+      if (oRef.getOverloadIdCount() == 1) {
+        return resolvedFunction(target, fnName, oRef.getOverloadId(0));
+      }
+      // Note, this namespaced function name will not appear as a fully qualified name in ASTs
+      // built and stored before cel-go v0.5.0; however, this functionality did not work at all
+      // before the v0.5.0 release.
+      return resolvedFunction(target, fnName, "");
+    }
+
+    // Parse-only expressions need to handle the same logic as is normally performed at check
+    // time,
+    // but with potentially much less information. The only reliable source of information about
+    // which functions are configured is the dispatcher.
+    if (target == null) {
+      // If the user has a parse-only expression, then it should have been configured as such in
+      // the interpreter dispatcher as it may have been omitted from the checker environment.
+      for (String qualifiedName : container.resolveCandidateNames(fnName)) {
+        if (disp.findOverload(qualifiedName) != null) {
+          return resolvedFunction(null, qualifiedName, "");
+        }
+      }
+      // It's possible that the overload was not found, but this situation is accounted for in
+      // the planCall phase; however, the leading dot used for denoting fully-qualified
+      // namespaced identifiers must be stripped, as all declarations already use fully-qualified
+      // names. This stripping behavior is handled automatically by the ResolveCandidateNames
+      // call.
+      return resolvedFunction(null, stripLeadingDot(fnName), "");
+    }
+
+    // Handle the situation where the function target actually indicates a qualified function
+    // name.
+    String qualifiedPrefix = toQualifiedName(target);
+    if (qualifiedPrefix != null) {
+      String maybeQualifiedName = qualifiedPrefix + "." + fnName;
+      for (String qualifiedName : container.resolveCandidateNames(maybeQualifiedName)) {
+        if (disp.findOverload(qualifiedName) != null) {
+          // Clear the target to ensure the proper arity is used for finding the
+          // implementation.
+          return resolvedFunction(null, qualifiedName, "");
+        }
+      }
+    }
+    // In the default case, the function is exactly as it was advertised: a receiver call on with
+    // an expression-based target with the given simple function name.
+    return resolvedFunction(target, fnName, "");
+  }
+
   private ResolvedFunction resolvedFunction(Expr target, String function, String overloadId) {
     Overload implementation = null;
     if (overloadId != null && !overloadId.isEmpty()) {
@@ -2683,245 +3621,35 @@ final class Planner implements InterpretablePlanner {
     return name.startsWith(".") ? name.substring(1) : name;
   }
 
-  private static MacroMapFold macroMapFold(Comprehension fold) {
-    if (!isEmptyMap(fold.getAccuInit())
-        || !isBoolConst(fold.getLoopCondition(), true)
-        || !isIdent(fold.getResult(), fold.getAccuVar())) {
+  private NativeLocalVariable nativeLocalVariable(String name) {
+    if (name.startsWith(".")) {
       return null;
     }
-
-    Expr step = fold.getLoopStep();
-    Expr filter = null;
-    if (isCall(step, Operator.Conditional.id, 3)) {
-      Call conditional = step.getCallExpr();
-      if (!isIdent(conditional.getArgs(2), fold.getAccuVar())) {
-        return null;
-      }
-      filter = conditional.getArgs(0);
-      step = conditional.getArgs(1);
-    }
-
-    Expr transform = mapEntryValue(fold.getIterVar(), step);
-    if (transform == null
-        || referencesIdent(transform, fold.getAccuVar())
-        || (filter != null && referencesIdent(filter, fold.getAccuVar()))) {
-      return null;
-    }
-    return new MacroMapFold(filter, transform);
-  }
-
-  private static MacroListFold macroListFold(Comprehension fold) {
-    if (!isEmptyList(fold.getAccuInit())
-        || !isBoolConst(fold.getLoopCondition(), true)
-        || !isIdent(fold.getResult(), fold.getAccuVar())) {
-      return null;
-    }
-
-    Expr step = fold.getLoopStep();
-    Expr filter = null;
-    if (isCall(step, Operator.Conditional.id, 3)) {
-      Call conditional = step.getCallExpr();
-      if (!isIdent(conditional.getArgs(2), fold.getAccuVar())) {
-        return null;
-      }
-      filter = conditional.getArgs(0);
-      step = conditional.getArgs(1);
-    }
-
-    Expr transform = appendedValue(fold.getAccuVar(), step);
-    if (transform == null
-        || referencesIdent(transform, fold.getAccuVar())
-        || (filter != null && referencesIdent(filter, fold.getAccuVar()))) {
-      return null;
-    }
-    return new MacroListFold(filter, transform);
-  }
-
-  private static Expr appendedValue(String accuVar, Expr step) {
-    if (!isCall(step, Operator.Add.id, 2)) {
-      return null;
-    }
-    Call add = step.getCallExpr();
-    if (!isIdent(add.getArgs(0), accuVar)) {
-      return null;
-    }
-    Expr list = add.getArgs(1);
-    if (list.getExprKindCase() != Expr.ExprKindCase.LIST_EXPR
-        || list.getListExpr().getElementsCount() != 1) {
-      return null;
-    }
-    return list.getListExpr().getElements(0);
-  }
-
-  private static boolean isCall(Expr expr, String function, int argCount) {
-    return expr.getExprKindCase() == Expr.ExprKindCase.CALL_EXPR
-        && expr.getCallExpr().getFunction().equals(function)
-        && expr.getCallExpr().getArgsCount() == argCount
-        && !expr.getCallExpr().hasTarget();
-  }
-
-  private static boolean isIdent(Expr expr, String name) {
-    return expr.getExprKindCase() == Expr.ExprKindCase.IDENT_EXPR
-        && expr.getIdentExpr().getName().equals(name);
-  }
-
-  private static boolean isEmptyList(Expr expr) {
-    return expr.getExprKindCase() == Expr.ExprKindCase.LIST_EXPR
-        && expr.getListExpr().getElementsCount() == 0;
-  }
-
-  private static boolean isEmptyMap(Expr expr) {
-    return expr.getExprKindCase() == Expr.ExprKindCase.STRUCT_EXPR
-        && expr.getStructExpr().getMessageName().isEmpty()
-        && expr.getStructExpr().getEntriesCount() == 0;
-  }
-
-  private static Expr mapEntryValue(String keyVar, Expr step) {
-    if (step.getExprKindCase() != Expr.ExprKindCase.STRUCT_EXPR
-        || !step.getStructExpr().getMessageName().isEmpty()
-        || step.getStructExpr().getEntriesCount() != 1) {
-      return null;
-    }
-    Entry entry = step.getStructExpr().getEntries(0);
-    if (!isIdent(entry.getMapKey(), keyVar)) {
-      return null;
-    }
-    return entry.getValue();
-  }
-
-  private static final class MacroListFold {
-    final Expr filter;
-    final Expr transform;
-
-    private MacroListFold(Expr filter, Expr transform) {
-      this.filter = filter;
-      this.transform = transform;
-    }
-  }
-
-  private static final class MacroMapFold {
-    final Expr filter;
-    final Expr transform;
-
-    private MacroMapFold(Expr filter, Expr transform) {
-      this.filter = filter;
-      this.transform = transform;
-    }
-  }
-
-  ResolvedFunction resolveFunction(Expr expr) {
-    // Note: similar logic exists within the `checker/checker.go`. If making changes here
-    // please consider the impact on checker.go and consolidate implementations or mirror code
-    // as appropriate.
-    Call call = expr.getCallExpr();
-    Expr target = call.hasTarget() ? call.getTarget() : null;
-    String fnName = call.getFunction();
-
-    // Checked expressions always have a reference map entry, and _should_ have the fully
-    // qualified
-    // function name as the fnName value.
-    Reference oRef = refMap.get(expr.getId());
-    if (oRef != null) {
-      if (oRef.getOverloadIdCount() == 1) {
-        return resolvedFunction(target, fnName, oRef.getOverloadId(0));
-      }
-      // Note, this namespaced function name will not appear as a fully qualified name in ASTs
-      // built and stored before cel-go v0.5.0; however, this functionality did not work at all
-      // before the v0.5.0 release.
-      return resolvedFunction(target, fnName, "");
-    }
-
-    // Parse-only expressions need to handle the same logic as is normally performed at check
-    // time,
-    // but with potentially much less information. The only reliable source of information about
-    // which functions are configured is the dispatcher.
-    if (target == null) {
-      // If the user has a parse-only expression, then it should have been configured as such in
-      // the interpreter dispatcher as it may have been omitted from the checker environment.
-      for (String qualifiedName : container.resolveCandidateNames(fnName)) {
-        if (disp.findOverload(qualifiedName) != null) {
-          return resolvedFunction(null, qualifiedName, "");
-        }
-      }
-      // It's possible that the overload was not found, but this situation is accounted for in
-      // the planCall phase; however, the leading dot used for denoting fully-qualified
-      // namespaced identifiers must be stripped, as all declarations already use fully-qualified
-      // names. This stripping behavior is handled automatically by the ResolveCandidateNames
-      // call.
-      return resolvedFunction(null, stripLeadingDot(fnName), "");
-    }
-
-    // Handle the situation where the function target actually indicates a qualified function
-    // name.
-    String qualifiedPrefix = toQualifiedName(target);
-    if (qualifiedPrefix != null) {
-      String maybeQualifiedName = qualifiedPrefix + "." + fnName;
-      for (String qualifiedName : container.resolveCandidateNames(maybeQualifiedName)) {
-        if (disp.findOverload(qualifiedName) != null) {
-          // Clear the target to ensure the proper arity is used for finding the
-          // implementation.
-          return resolvedFunction(null, qualifiedName, "");
-        }
+    for (NativeLocalVariable local = nativeLocalVariable; local != null; local = local.parent) {
+      if (local.name.equals(name)) {
+        return local;
       }
     }
-    // In the default case, the function is exactly as it was advertised: a receiver call on with
-    // an expression-based target with the given simple function name.
-    return resolvedFunction(target, fnName, "");
+    return null;
   }
 
-  private static boolean isBoolConst(Expr expr, boolean value) {
-    return expr.getExprKindCase() == Expr.ExprKindCase.CONST_EXPR
-        && expr.getConstExpr().getConstantKindCase() == Constant.ConstantKindCase.BOOL_VALUE
-        && expr.getConstExpr().getBoolValue() == value;
-  }
+  private record NativeLocalVariable(
+      String name,
+      NativeScalarKind scalarKind,
+      String exactObjectType,
+      NativeLocalVariable parent) {
+    static NativeLocalVariable scalar(
+        String name, NativeScalarKind kind, NativeLocalVariable parent) {
+      return new NativeLocalVariable(name, requireNonNull(kind, "kind"), null, parent);
+    }
 
-  private static boolean referencesIdent(Expr expr, String name) {
-    switch (expr.getExprKindCase()) {
-      case IDENT_EXPR:
-        return expr.getIdentExpr().getName().equals(name);
-      case SELECT_EXPR:
-        return referencesIdent(expr.getSelectExpr().getOperand(), name);
-      case CALL_EXPR:
-        Call call = expr.getCallExpr();
-        if (call.hasTarget() && referencesIdent(call.getTarget(), name)) {
-          return true;
-        }
-        for (Expr arg : call.getArgsList()) {
-          if (referencesIdent(arg, name)) {
-            return true;
-          }
-        }
-        return false;
-      case LIST_EXPR:
-        for (Expr elem : expr.getListExpr().getElementsList()) {
-          if (referencesIdent(elem, name)) {
-            return true;
-          }
-        }
-        return false;
-      case STRUCT_EXPR:
-        for (Entry entry : expr.getStructExpr().getEntriesList()) {
-          if (referencesIdent(entry.getValue(), name)) {
-            return true;
-          }
-        }
-        return false;
-      case COMPREHENSION_EXPR:
-        Comprehension comprehension = expr.getComprehensionExpr();
-        return referencesIdent(comprehension.getIterRange(), name)
-            || referencesIdent(comprehension.getAccuInit(), name)
-            || (!comprehension.getIterVar().equals(name)
-                && !comprehension.getIterVar2().equals(name)
-                && !comprehension.getAccuVar().equals(name)
-                && referencesIdent(comprehension.getLoopCondition(), name))
-            || (!comprehension.getIterVar().equals(name)
-                && !comprehension.getIterVar2().equals(name)
-                && !comprehension.getAccuVar().equals(name)
-                && referencesIdent(comprehension.getLoopStep(), name))
-            || (!comprehension.getAccuVar().equals(name)
-                && referencesIdent(comprehension.getResult(), name));
-      default:
-        return false;
+    static NativeLocalVariable exactObject(
+        String name, String messageType, NativeLocalVariable parent) {
+      return new NativeLocalVariable(
+          name, null, requireNonNull(messageType, "messageType"), parent);
     }
   }
+
+  private record DirectQuantifierPattern(
+      NativeQuantifier quantifier, boolean existsOne, Expr predicate) {}
 }

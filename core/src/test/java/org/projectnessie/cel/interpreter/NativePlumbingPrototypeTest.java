@@ -442,6 +442,83 @@ class NativePlumbingPrototypeTest {
   }
 
   @Test
+  void listFoldConsumersShareOnePlannedSourceAndChildGraph() {
+    Plans plans =
+        plans(
+            "size(numbers.map(value, value > 0, value + x))",
+            new Decl[] {X, newVar("numbers", newListType(Int))});
+
+    assertThat(plans.enabled()).isInstanceOf(NativeIsland.class);
+    Interpretable root = ((NativeIsland) plans.enabled()).root();
+    assertThat(root).isInstanceOf(NativeListFoldSize.class);
+    NativeScalarListFold source = (NativeScalarListFold) ((NativeListFoldSize) root).source;
+
+    assertThat(source.iterRange).isSameAs(source.range);
+    assertThat(source.filter).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.filter).root()).isSameAs(source.predicate);
+    assertThat(source.transform).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.transform).root()).isSameAs(source.nativeTransform);
+
+    Activation activation = newActivation(Map.of("x", 1L, "numbers", new long[] {-1L, 1L, 2L}));
+    assertThat(plans.enabled().eval(activation)).isEqualTo(intOf(2L));
+    assertThat(plans.enabled().eval(activation)).isEqualTo(plans.established().eval(activation));
+  }
+
+  @Test
+  void mappedStringMembershipSharesItsSinglePlannedListFoldSource() {
+    Decl wordTarget = newVar("wordTarget", org.projectnessie.cel.checker.Decls.String);
+    Decl words = newVar("words", newListType(org.projectnessie.cel.checker.Decls.String));
+    Plans plans =
+        plans(
+            "wordTarget in words.map(value, value != 'skip', value + '!')",
+            new Decl[] {wordTarget, words});
+
+    assertThat(plans.enabled()).isInstanceOf(NativeIsland.class);
+    Interpretable root = ((NativeIsland) plans.enabled()).root();
+    assertThat(root).isInstanceOf(NativeStringListFoldMembership.class);
+    NativeStringListFoldMembership membership = (NativeStringListFoldMembership) root;
+    NativeScalarListFold source = (NativeScalarListFold) membership.source;
+
+    assertThat(membership.rhs).isSameAs(source);
+    assertThat(source.filter).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.filter).root()).isSameAs(source.predicate);
+    assertThat(source.transform).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.transform).root()).isSameAs(source.nativeTransform);
+
+    Activation activation =
+        newActivation(Map.of("wordTarget", "cel!", "words", new String[] {"other", "skip", "cel"}));
+    assertThat(plans.enabled().eval(activation))
+        .isEqualTo(org.projectnessie.cel.common.types.BoolT.True);
+    assertThat(plans.enabled().eval(activation)).isEqualTo(plans.established().eval(activation));
+  }
+
+  @Test
+  void mappedIntegerQuantifierSharesItsSinglePlannedListFoldSource() {
+    Decl numbers = newVar("numbers", newListType(Int));
+    Plans plans =
+        plans(
+            "numbers.map(value, value > 0, value + 1).exists(mapped, mapped == 3)",
+            new Decl[] {numbers});
+
+    assertThat(plans.enabled()).isInstanceOf(NativeIsland.class);
+    Interpretable root = ((NativeIsland) plans.enabled()).root();
+    assertThat(root).isInstanceOf(NativeIntMappedQuantifierFold.class);
+    NativeIntMappedLoopFold aggregate = (NativeIntMappedLoopFold) root;
+    NativeScalarListFold source = (NativeScalarListFold) aggregate.source;
+
+    assertThat(aggregate.iterRange).isSameAs(source);
+    assertThat(source.filter).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.filter).root()).isSameAs(source.predicate);
+    assertThat(source.transform).isInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) source.transform).root()).isSameAs(source.nativeTransform);
+
+    Activation activation = newActivation(Map.of("numbers", new long[] {-1L, 1L, 2L}));
+    assertThat(plans.enabled().eval(activation))
+        .isEqualTo(org.projectnessie.cel.common.types.BoolT.True);
+    assertThat(plans.enabled().eval(activation)).isEqualTo(plans.established().eval(activation));
+  }
+
+  @Test
   void islandAdaptsOneSuccessAndDoesNotReadaptSignals() {
     CountingAdapter adapter = new CountingAdapter();
     Plans plans = plans("x + 1", new Decl[] {X}, adapter);
