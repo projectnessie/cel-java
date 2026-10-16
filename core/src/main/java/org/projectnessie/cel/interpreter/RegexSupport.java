@@ -18,8 +18,11 @@ package org.projectnessie.cel.interpreter;
 import static java.util.Objects.requireNonNull;
 import static org.projectnessie.cel.common.types.Err.newErr;
 
+import org.projectnessie.cel.OperationAbortedException;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** Engine-specific regular-expression compilation hidden behind an interpreter-local contract. */
 final class RegexSupport {
@@ -58,7 +61,12 @@ final class RegexSupport {
   record PlannedRegex(CompiledRegex pattern, Val error) {
     static PlannedRegex compile(RegexEngine engine, String expression) {
       try {
-        return new PlannedRegex(RegexSupport.compile(engine, expression), null);
+        OperationCheckpoints.checkpointNow(Phase.PLAN);
+        CompiledRegex compiled = RegexSupport.compile(engine, expression);
+        OperationCheckpoints.checkpointNow(Phase.PLAN);
+        return new PlannedRegex(compiled, null);
+      } catch (OperationAbortedException failure) {
+        throw failure;
       } catch (Exception failure) {
         return new PlannedRegex(null, newErr(failure, "%s", failure.getMessage()));
       }

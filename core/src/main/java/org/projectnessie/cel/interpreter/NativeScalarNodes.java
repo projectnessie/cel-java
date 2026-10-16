@@ -36,6 +36,7 @@ import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.interpreter.ValueSignal.signal;
 
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -46,6 +47,7 @@ import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.UintT;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
 import org.projectnessie.cel.interpreter.functions.Overload;
 
@@ -195,7 +197,10 @@ final class NativeConstantRegex extends EvalBinary implements NativeBooleanCapab
     if (pattern.error() != null) {
       throw signal(pattern.error());
     }
-    return pattern.pattern().find(input);
+    OperationCheckpoints.checkpoint(Phase.EVALUATE);
+    var matched = pattern.pattern().find(input);
+    OperationCheckpoints.checkpointNow(Phase.EVALUATE);
+    return matched;
   }
 }
 
@@ -907,6 +912,9 @@ abstract class NativeConditional extends EvalAttr {
       }
       throw signal(maybeNoSuchOverloadErr(valueSignal.value));
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -943,6 +951,9 @@ final class NativeBooleanConditional extends NativeConditional implements Native
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -971,6 +982,9 @@ final class NativeIntConditional extends NativeConditional implements NativeIntC
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -999,6 +1013,9 @@ final class NativeUintConditional extends NativeConditional implements NativeUin
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -1027,6 +1044,9 @@ final class NativeDoubleConditional extends NativeConditional implements NativeD
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -1055,6 +1075,9 @@ final class NativeStringConditional extends NativeConditional implements NativeS
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
@@ -1087,6 +1110,9 @@ final class NativeNullConditional extends NativeConditional implements NativeNul
     } catch (ValueSignal valueSignal) {
       throw selectedBranch(valueSignal, selectTruthy ? truthy : falsy);
     } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       throw signal(newErr(failure, failure.toString()));
     }
   }
