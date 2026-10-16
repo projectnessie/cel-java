@@ -119,8 +119,6 @@ import org.projectnessie.cel.parser.Macro;
 class SimpleConformanceTest {
 
   private static final Path TESTDATA_DIR = testdataDir();
-  private static final TextFormat.Printer TEXT_PRINTER =
-      TextFormat.printer().emittingSingleLine(true);
 
   private static final List<String> TEST_FILES =
       List.of(
@@ -932,7 +930,7 @@ class SimpleConformanceTest {
   }
 
   private static String print(Message message) {
-    return TEXT_PRINTER.printToString(message);
+    return TextFormat.shortDebugString(message);
   }
 
   private static final class SkipList {
