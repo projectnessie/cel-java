@@ -125,7 +125,11 @@ public interface Activation extends ActivationFunction {
    * resolution in the child first and parent(s) second.
    */
   static Activation newHierarchicalActivation(Activation parent, Activation child) {
-    return new HierarchicalActivation(parent, child);
+    Activation hierarchical = new HierarchicalActivation(parent, child);
+    // Keep the child's unknown patterns visible, for example with program globals.
+    return child instanceof PartialActivation partial
+        ? new PartActivation(hierarchical, partial.unknownAttributePatterns())
+        : hierarchical;
   }
 
   /**
