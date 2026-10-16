@@ -24,6 +24,7 @@ import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.StringType;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
+import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.DynamicMessage;
@@ -348,6 +349,38 @@ class TypeAdapterTest {
     assertThatThrownBy(() -> DEFAULT_ADAPTER.valueToDouble(intOf(1)))
         .isInstanceOf(RuntimeException.class)
         .hasMessage("native type conversion error from 'int' to 'double'");
+  }
+
+  @Test
+  void unknownLongConversionUsesTheUnknownValueContract() {
+    assertThat(DEFAULT_ADAPTER.valueToLong(unknownOf(42L))).isEqualTo(42L);
+    assertThat(DEFAULT_ADAPTER.valueToNative(unknownOf(42L), long.class)).isEqualTo(42L);
+    assertThat(DEFAULT_ADAPTER.valueToLong(unknownOf(2L, 1L))).isEqualTo(1L);
+    assertThat(DEFAULT_ADAPTER.valueToNative(unknownOf(2L, 1L), long.class)).isEqualTo(1L);
+  }
+
+  @Test
+  void unknownArrayConversionsThroughAdapterAreCompleteAndDefensive() {
+    Val unknown = unknownOf(3L, 1L, 2L);
+
+    long[] array = DEFAULT_ADAPTER.valueToNative(unknown, long[].class);
+    assertThat(array).containsExactly(1L, 2L, 3L);
+    assertThat(DEFAULT_ADAPTER.valueToNative(unknown, Object.class)).isEqualTo(1L);
+
+    array[0] = 99L;
+    assertThat(DEFAULT_ADAPTER.valueToNative(unknown, long[].class)).containsExactly(1L, 2L, 3L);
+  }
+
+  @Test
+  void unsupportedArraysAreLeftToCustomAdaptersUnlessStandardConversionIsRequested() {
+    for (Object array : List.of(new boolean[0], new short[0], new char[0], new float[0])) {
+      assertThat(TypeAdapterSupport.maybeNativeToValue(DEFAULT_ADAPTER, array)).isNull();
+      assertThat(TypeAdapterSupport.standardNativeToValue(DEFAULT_ADAPTER, array))
+          .matches(Err::isError)
+          .asString()
+          .contains("unsupported Java array type", array.getClass().getTypeName());
+      assertThat(DEFAULT_ADAPTER.nativeToValue(array)).matches(Err::isError);
+    }
   }
 
   @Test

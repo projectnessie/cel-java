@@ -29,6 +29,8 @@ import java.util.Objects;
 public final class FileDescription {
 
   private final Map<String, PbTypeDescription> types;
+  // The database that may update this description's representation bindings, see Db.copy().
+  Object owner;
   private final Map<String, EnumValueDescription> enums;
   private final Map<String, FieldDescription> extensions;
 
@@ -77,6 +79,16 @@ public final class FileDescription {
     metadata.extensions.forEach(
         (name, extension) -> extensions.put(name, FieldDescription.newFieldDescription(extension)));
     return new FileDescription(types, enums, extensions);
+  }
+
+  /**
+   * Returns a file description whose mutable containers and type representation bindings are
+   * independent of this description.
+   */
+  FileDescription copy() {
+    Map<String, PbTypeDescription> copiedTypes = new HashMap<>(types.size());
+    types.forEach((name, type) -> copiedTypes.put(name, type.copy()));
+    return new FileDescription(copiedTypes, new HashMap<>(enums), new HashMap<>(extensions));
   }
 
   /**
