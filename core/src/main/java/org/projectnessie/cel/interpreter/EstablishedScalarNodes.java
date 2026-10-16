@@ -25,6 +25,7 @@ import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 
 import java.util.Objects;
 import org.projectnessie.cel.common.operators.Operator;
+import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -73,39 +74,39 @@ abstract class AbstractEvalLhsRhs extends AbstractEval implements Coster {
   }
 }
 
-/** Evaluates a checked top-level variable directly from the activation. */
+/**
+ * Evaluates a checked top-level variable directly from the activation, with the same results as the
+ * configured attribute factory's absolute attribute.
+ */
 class EvalIdent extends AbstractEval implements Coster {
   protected final String name;
   protected final TypeAdapter adapter;
+  // Unknown attribute patterns apply only with partial evaluation, as for attributes.
+  private final boolean partialEval;
 
-  EvalIdent(long id, String name, TypeAdapter adapter) {
+  EvalIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
     super(id);
     this.name = Objects.requireNonNull(name);
     this.adapter = Objects.requireNonNull(adapter);
+    this.partialEval = partialEval;
   }
 
-  @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
-      for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
-        if (pattern.variableMatches(name)) {
-          return unknownOf(id);
-        }
-      }
+    Object value = resolveRaw(ctx);
+    if (value instanceof Val val && isUnknownOrError(val)) {
+      // Generated unknowns and errors are already CEL values that a custom adapter need not accept.
+      return val;
     }
-
-    Object value = ctx.resolve(name);
-    if (Activation.ABSENT == value) {
-      RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
-      return newErr(err, err.toString());
+    try {
+      return adapter.nativeToValue(value);
+    } catch (Exception failure) {
+      return errorOf(failure);
     }
-    return adapter.nativeToValue(value);
   }
 
-  @SuppressWarnings("DuplicatedCode")
   protected final Object resolveRaw(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
+    if (partialEval && ctx instanceof PartialActivation partialActivation) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -113,12 +114,28 @@ class EvalIdent extends AbstractEval implements Coster {
       }
     }
 
-    Object value = ctx.resolve(name);
+    Object value;
+    try {
+      value = ctx.resolve(name);
+    } catch (Exception failure) {
+      return errorOf(failure);
+    }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());
     }
     return value;
+  }
+
+  /**
+   * Returns an exception from resolving or adapting the variable as an error value, as {@link
+   * EvalAttr} does, so that logical operators can absorb it.
+   */
+  static Val errorOf(Exception failure) {
+    if (failure instanceof ErrException err) {
+      return err.getErr();
+    }
+    return newErr(failure, failure.toString());
   }
 
   @Override
