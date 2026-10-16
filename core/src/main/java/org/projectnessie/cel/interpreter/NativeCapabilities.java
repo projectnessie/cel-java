@@ -66,6 +66,16 @@ interface NativeListSourceCapability extends NativeRawCapability {
   }
 }
 
+/**
+ * A map-valued expression that can resolve its host representation once and materialize that
+ * already-resolved representation without replaying the expression.
+ */
+interface NativeMapSourceCapability extends NativeRawCapability {
+  Val materializeResolvedMap(Object value);
+
+  boolean exactMapSource();
+}
+
 interface NativeScalarListLiteralCapability extends Interpretable {
   int evalSize(Activation activation);
 }

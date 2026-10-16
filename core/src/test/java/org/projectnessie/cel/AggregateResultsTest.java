@@ -133,6 +133,26 @@ class AggregateResultsTest {
     assertResult(true, types, expression, input, expected);
   }
 
+  static Stream<Arguments> maps() {
+    Map<String, Long> one = Map.of("a", 1L);
+    Map<String, Long> two = Map.of("a", 1L, "b", 2L);
+    return Stream.of(
+        arguments("m == n", Map.of("m", two, "n", Map.of("b", 2L, "a", 1L)), true),
+        arguments("m == n", Map.of("m", one, "n", two), false),
+        arguments("m == n", Map.of("m", two, "n", one), false),
+        arguments("m != n", Map.of("m", one, "n", two), true),
+        arguments("m == n", Map.of("m", one, "n", Map.of("a", 2L)), false),
+        arguments("m == n", Map.of("m", one, "n", Map.of("b", 1L)), false));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void maps(String expression, Map<String, Object> input, Object expected) {
+    Map<String, Type> types = Map.of("m", newMapType(String, Int), "n", newMapType(String, Int));
+    assertResult(false, types, expression, input, expected);
+    assertResult(true, types, expression, input, expected);
+  }
+
   /** {@code expected} is the result, or a part of the message of the expected error. */
   private static void assertResult(
       boolean exact,

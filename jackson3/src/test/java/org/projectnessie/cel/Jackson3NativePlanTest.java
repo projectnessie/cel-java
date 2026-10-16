@@ -16,14 +16,18 @@
 package org.projectnessie.cel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.projectnessie.cel.CEL.attributePattern;
+import static org.projectnessie.cel.CEL.partialVars;
 import static org.projectnessie.cel.Env.newEnv;
 import static org.projectnessie.cel.EnvOption.customTypeAdapter;
 import static org.projectnessie.cel.EnvOption.customTypeProvider;
 import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EnvOption.types;
 import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
+import static org.projectnessie.cel.EvalOption.OptPartialEval;
 import static org.projectnessie.cel.ProgramOption.evalOptions;
 
+import java.util.AbstractMap;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,6 +40,7 @@ import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
+import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
 import org.projectnessie.cel.common.types.ref.ExactAggregateTypeAdapter;
 import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
@@ -51,6 +56,84 @@ class Jackson3NativePlanTest {
     assertThat(Jackson3Registry.newRegistry()).isInstanceOf(StandardScalarFieldProvider.class);
     assertThat(Jackson3Registry.newRegistry()).isNotInstanceOf(ExactAggregateTypeAdapter.class);
     assertThat(Jackson3Registry.newRegistry()).isNotInstanceOf(ExactAggregateFieldProvider.class);
+  }
+
+  @Test
+  void exactObjectMapIndexConvertsOnlyTheSelectedMessage() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(ObjectMapInput.class, NestedObject.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(ObjectMapInput.class.getName()))));
+    Ast selection = compile(env, "input.objects['target'].value");
+    Ast comparison = compile(env, "input.objects['target'].value == 'selected'");
+    Ast presence = compile(env, "has(input.objects['target'].value)");
+
+    Val value =
+        assertEnabledDisabledEquivalent(
+            env,
+            selection,
+            Map.of("input", new ObjectMapInput(Map.of("target", new NestedObject("selected")))));
+    assertThat(value.value()).isEqualTo("selected");
+    Val present =
+        assertEnabledDisabledEquivalent(
+            env,
+            presence,
+            Map.of("input", new ObjectMapInput(Map.of("target", new NestedObject("selected")))));
+    assertThat(present.booleanValue()).isTrue();
+
+    Val missing =
+        assertEnabledDisabledEquivalent(
+            env, selection, Map.of("input", new ObjectMapInput(Map.of())));
+    assertThat(missing).matches(Err::isError);
+    Val missingPresence =
+        assertEnabledDisabledEquivalent(
+            env, presence, Map.of("input", new ObjectMapInput(Map.of())));
+    assertThat(missingPresence).matches(Err::isError);
+
+    Map<String, NestedObject> nullable = new HashMap<>();
+    nullable.put("target", null);
+    Val nullValue =
+        assertEnabledDisabledEquivalent(
+            env, selection, Map.of("input", new ObjectMapInput(nullable)));
+    assertThat(nullValue).matches(Err::isError);
+
+    Val incompatible =
+        assertEnabledDisabledEquivalent(
+            env, selection, Map.of("input", new ObjectMapInput(incompatibleObjectMap())));
+    assertThat(incompatible).matches(Err::isError);
+
+    Program enabled = env.program(selection);
+    NestedObject selectedObject = new NestedObject("selected");
+    ObjectMapInput lookupOnlyInput =
+        new ObjectMapInput(new LookupOnlyMap<>("target", selectedObject));
+    Val selected = enabled.eval(Map.of("input", lookupOnlyInput)).getVal();
+    assertThat(selected.value()).isEqualTo("selected");
+    assertThat(lookupOnlyInput.objectsReadCount()).isEqualTo(1);
+    assertThat(selectedObject.valueReadCount()).isEqualTo(1);
+
+    Prog partialEnabled = (Prog) env.program(selection, evalOptions(OptPartialEval));
+    Prog partialDisabled =
+        (Prog) env.program(selection, evalOptions(OptPartialEval, OptDisableNativeEval));
+    Object partialInput =
+        partialVars(
+            Map.of("input", new ObjectMapInput(Map.of("target", new NestedObject("selected")))),
+            attributePattern("input")
+                .qualString("objects")
+                .qualString("target")
+                .qualString("value"));
+    assertEquivalent(
+        partialEnabled.eval(partialInput).getVal(), partialDisabled.eval(partialInput).getVal());
+
+    Prog partialComparisonEnabled = (Prog) env.program(comparison, evalOptions(OptPartialEval));
+    Prog partialComparisonDisabled =
+        (Prog) env.program(comparison, evalOptions(OptPartialEval, OptDisableNativeEval));
+    assertEquivalent(
+        partialComparisonEnabled.eval(partialInput).getVal(),
+        partialComparisonDisabled.eval(partialInput).getVal());
   }
 
   @Test
@@ -155,6 +238,127 @@ class Jackson3NativePlanTest {
     assertThat(result.booleanValue()).isTrue();
     assertThat(input.numbersReadCount()).isEqualTo(2);
     assertThat(input.optionalNumbersReadCount()).isEqualTo(2);
+  }
+
+  @Test
+  void exactMapFieldsSupportCheckedDynamicStringLookupForEveryScalarKind() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(DynamicMapInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(DynamicMapInput.class.getName())),
+                Decls.newVar("key", Decls.String),
+                Decls.newVar("prefix", Decls.String),
+                Decls.newVar("suffix", Decls.String)));
+    DynamicMapInput input = dynamicMapInput();
+    Map<String, Object> activation =
+        Map.of("input", input, "key", "one", "prefix", "o", "suffix", "ne");
+
+    for (String expression :
+        List.of(
+            "input.booleans[key]",
+            "input.integers[key]",
+            "input.unsigned[key]",
+            "input.doubles[key]",
+            "input.texts[key]",
+            "input.integers[input.lookupKey]",
+            "input.integers[prefix + suffix]")) {
+      Ast ast = compile(env, expression);
+      Prog enabled = (Prog) env.program(ast);
+      Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+
+      assertThat(enabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isEqualTo("NativeIsland");
+      assertThat(disabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isNotEqualTo("NativeIsland");
+      Val result = enabled.eval(activation).getVal();
+      assertEquivalent(result, disabled.eval(activation).getVal());
+      assertThat(result).as(expression).isNotInstanceOf(Err.class);
+    }
+  }
+
+  @Test
+  void exactMapFieldsSupportConstantAndCheckedDynamicBooleanAndSignedIntegerKeys() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(ExactKeyMapInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(ExactKeyMapInput.class.getName())),
+                Decls.newVar("boolKey", Decls.Bool),
+                Decls.newVar("intKey", Decls.Int)));
+    ExactKeyMapInput input =
+        new ExactKeyMapInput(
+            Map.of(false, 10L, true, 11L), Map.of(-1, 20L, 1, 21L, Integer.MAX_VALUE, 22L));
+
+    record KeyEvaluation(String expression, boolean boolKey, long intKey, Object expected) {}
+    for (var evaluation :
+        List.of(
+            new KeyEvaluation("input.byInteger[1]", true, Integer.MAX_VALUE, 21L),
+            new KeyEvaluation("1 in input.byInteger", true, Integer.MAX_VALUE, true),
+            new KeyEvaluation("2 in input.byInteger", true, Integer.MAX_VALUE, false),
+            new KeyEvaluation("input.byInteger[intKey]", true, Integer.MAX_VALUE, 22L),
+            new KeyEvaluation("input.byInteger[intKey]", true, -1L, 20L),
+            new KeyEvaluation("input.byBoolean[boolKey]", true, Integer.MAX_VALUE, 11L),
+            new KeyEvaluation("input.byBoolean[boolKey]", false, Integer.MAX_VALUE, 10L))) {
+      Ast ast = compile(env, evaluation.expression());
+      Prog enabled = (Prog) env.program(ast);
+      Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      Map<String, Object> activation =
+          Map.of(
+              "input", input,
+              "boolKey", evaluation.boolKey(),
+              "intKey", evaluation.intKey());
+
+      assertThat(enabled.interpretable.getClass().getSimpleName())
+          .as(evaluation.expression())
+          .isEqualTo("NativeIsland");
+      assertThat(disabled.interpretable.getClass().getSimpleName())
+          .as(evaluation.expression())
+          .isNotEqualTo("NativeIsland");
+      Val result = enabled.eval(activation).getVal();
+      assertEquivalent(result, disabled.eval(activation).getVal());
+      assertThat(result.value()).as(evaluation.expression()).isEqualTo(evaluation.expected());
+    }
+
+    Ast missing = compile(env, "input.byInteger[intKey]");
+    Val result =
+        assertEnabledDisabledEquivalent(
+            env, missing, Map.of("input", input, "boolKey", false, "intKey", Long.MAX_VALUE));
+    assertThat(result).matches(Err::isError);
+  }
+
+  @Test
+  void checkedDynamicNullMapLookupDistinguishesPresentNullFromAbsent() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            declarations(
+                Decls.newVar("nulls", Decls.newMapType(Decls.String, Decls.Null)),
+                Decls.newVar("key", Decls.String)));
+    Map<String, Object> nulls = new HashMap<>();
+    nulls.put("present", null);
+    Ast lookup = compile(env, "nulls[key]");
+
+    assertThat(((Prog) env.program(lookup)).interpretable.getClass().getSimpleName())
+        .isEqualTo("NativeIsland");
+
+    Val present =
+        assertEnabledDisabledEquivalent(env, lookup, Map.of("nulls", nulls, "key", "present"));
+    Val absent =
+        assertEnabledDisabledEquivalent(env, lookup, Map.of("nulls", nulls, "key", "absent"));
+
+    assertThat(present).isSameAs(NullT.NullValue);
+    assertThat(absent).matches(Err::isError);
   }
 
   @Test
@@ -349,6 +553,20 @@ class Jackson3NativePlanTest {
     return result;
   }
 
+  private static DynamicMapInput dynamicMapInput() {
+    return new DynamicMapInput(
+        Map.of("one", true),
+        Map.of("one", 1L),
+        Map.of("one", ULong.valueOf(-1L)),
+        Map.of("one", -0.0d),
+        Map.of("one", "value"));
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static Map<String, NestedObject> incompatibleObjectMap() {
+    return (Map) Map.of("target", "not a nested object");
+  }
+
   @SuppressWarnings({"unused", "ClassCanBeRecord"})
   public static final class Input {
     private final String text;
@@ -365,6 +583,65 @@ class Jackson3NativePlanTest {
 
     public long getNumber() {
       return number;
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static final class ObjectMapInput {
+    private final Map<String, NestedObject> objects;
+    private int objectsReadCount;
+
+    public ObjectMapInput(Map<String, NestedObject> objects) {
+      this.objects = objects;
+    }
+
+    public Map<String, NestedObject> getObjects() {
+      objectsReadCount++;
+      return objects;
+    }
+
+    int objectsReadCount() {
+      return objectsReadCount;
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static final class NestedObject {
+    private final String value;
+    private int valueReadCount;
+
+    public NestedObject(String value) {
+      this.value = value;
+    }
+
+    public String getValue() {
+      valueReadCount++;
+      return value;
+    }
+
+    int valueReadCount() {
+      return valueReadCount;
+    }
+  }
+
+  private static final class LookupOnlyMap<K, V> extends AbstractMap<K, V> {
+    private final K key;
+    private final V value;
+
+    private LookupOnlyMap(K key, V value) {
+      this.key = key;
+      this.value = value;
+    }
+
+    @Override
+    public V get(Object requestedKey) {
+      return key.equals(requestedKey) ? value : null;
+    }
+
+    @SuppressWarnings("NullableProblems")
+    @Override
+    public Set<Entry<K, V>> entrySet() {
+      throw new AssertionError("constant exact lookup must not traverse the source map");
     }
   }
 
@@ -419,6 +696,38 @@ class Jackson3NativePlanTest {
 
     int optionalNumbersReadCount() {
       return optionalNumbersReadCount;
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public record DynamicMapInput(
+      Map<String, Boolean> booleans,
+      Map<String, Long> integers,
+      Map<String, ULong> unsigned,
+      Map<String, Double> doubles,
+      Map<String, String> texts) {
+
+    public String getLookupKey() {
+      return "one";
+    }
+  }
+
+  @SuppressWarnings({"unused", "ClassCanBeRecord"})
+  public static final class ExactKeyMapInput {
+    private final Map<Boolean, Long> byBoolean;
+    private final Map<Integer, Long> byInteger;
+
+    public ExactKeyMapInput(Map<Boolean, Long> byBoolean, Map<Integer, Long> byInteger) {
+      this.byBoolean = byBoolean;
+      this.byInteger = byInteger;
+    }
+
+    public Map<Boolean, Long> getByBoolean() {
+      return byBoolean;
+    }
+
+    public Map<Integer, Long> getByInteger() {
+      return byInteger;
     }
   }
 }

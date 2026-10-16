@@ -256,6 +256,9 @@ final class Planner implements InterpretablePlanner {
         if (cType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE) {
           return new NativeExactAggregateIdent(id, identName, adapter, materializer, partialEval());
         }
+        if (cType.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE) {
+          return new NativeExactMapIdent(id, identName, adapter, materializer, partialEval());
+        }
       }
       return new EvalExactAggregateIdent(id, identName, adapter, materializer, partialEval());
     }
@@ -467,6 +470,14 @@ final class Planner implements InterpretablePlanner {
     if (!nativeScalarPlanning() || operandType == null) {
       return attribute;
     }
+    if (attribute instanceof NativeMapObjectIndex source
+        && fieldType != null
+        && provider == adapter
+        && provider instanceof StandardScalarFieldProvider
+        && hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringMapObjectField(
+          expr.getId(), adapter, attribute.attr(), source, fieldType);
+    }
     if (topLevelReference(expr.getSelectExpr().getOperand()) == null) {
       return attribute;
     }
@@ -494,6 +505,9 @@ final class Planner implements InterpretablePlanner {
           && topLevelReference(expr.getSelectExpr().getOperand()) != null) {
         if (resultType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE) {
           return new NativeExactListFieldAttr(expr.getId(), attribute.attr(), materializer);
+        }
+        if (resultType.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE) {
+          return new NativeExactMapFieldAttr(expr.getId(), attribute.attr(), materializer);
         }
       }
       return new EvalExactAggregateFieldAttr(expr.getId(), attribute.attr(), materializer);
@@ -644,6 +658,10 @@ final class Planner implements InterpretablePlanner {
       if (constantSetMembership != null) {
         return constantSetMembership;
       }
+      Interpretable mapMembership = specializeExactMapMembership(expr, resolvedFunc, args);
+      if (mapMembership != null) {
+        return mapMembership;
+      }
       Interpretable exactSetMembership =
           specializeExactScalarSetMembership(expr, resolvedFunc, args);
       if (exactSetMembership != null) {
@@ -673,6 +691,10 @@ final class Planner implements InterpretablePlanner {
       Interpretable sourceSize = specializeTopLevelListSize(expr, resolvedFunc, args);
       if (sourceSize != null) {
         return sourceSize;
+      }
+      Interpretable mapSize = specializeExactMapSize(expr, resolvedFunc, args);
+      if (mapSize != null) {
+        return mapSize;
       }
     }
 
@@ -778,6 +800,56 @@ final class Planner implements InterpretablePlanner {
             established);
     return new EvalSetMembership(
         original, established[0], constantSet.typeName(), constantSet.values());
+  }
+
+  private Interpretable specializeExactMapSize(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || (!resolvedFunction.overloadId.equals(Overloads.SizeMap)
+            && !resolvedFunction.overloadId.equals(Overloads.SizeMapInst))
+        || arguments.length != 1
+        || !(arguments[0] instanceof NativeMapSourceCapability source)
+        || !source.exactMapSource()
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return null;
+    }
+    return new NativeMapSize(
+        expr.getId(),
+        resolvedFunction.fnName,
+        resolvedFunction.overloadId,
+        arguments[0],
+        resolvedFunction.implementation);
+  }
+
+  private Interpretable specializeExactMapMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InMap)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[1] instanceof NativeMapSourceCapability source)
+        || !source.exactMapSource()
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    Type mapType = typeMap.get(call.getArgs(1).getId());
+    if (mapType == null || mapType.getTypeKindCase() != Type.TypeKindCase.MAP_TYPE) {
+      return null;
+    }
+    ExactMapKey key = exactMapKey(call.getArgs(0), arguments[0], mapType.getMapType().getKeyType());
+    return key != null
+        ? new NativeMapMembership(
+            expr.getId(),
+            arguments[0],
+            arguments[1],
+            key.hostValue,
+            key.celValue,
+            resolvedFunction.implementation)
+        : null;
   }
 
   private Interpretable specializeStrictScalarCall(
@@ -1050,6 +1122,11 @@ final class Planner implements InterpretablePlanner {
 
   /** planCallEqual generates an equals (==) Interpretable. */
   Interpretable planCallEqual(Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
+    Interpretable exactMapEquality =
+        specializeExactMapEquality(expr, resolvedFunction, args, false);
+    if (exactMapEquality != null) {
+      return exactMapEquality;
+    }
     Interpretable exactListEquality =
         specializeExactScalarListEquality(expr, resolvedFunction, args);
     if (exactListEquality != null) {
@@ -1124,6 +1201,11 @@ final class Planner implements InterpretablePlanner {
   /** planCallNotEqual generates a not equals (!=) Interpretable. */
   Interpretable planCallNotEqual(
       Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
+    Interpretable exactMapInequality =
+        specializeExactMapEquality(expr, resolvedFunction, args, true);
+    if (exactMapInequality != null) {
+      return exactMapInequality;
+    }
     Interpretable exactListInequality =
         specializeExactScalarListInequality(expr, resolvedFunction, args);
     if (exactListInequality != null) {
@@ -1140,6 +1222,46 @@ final class Planner implements InterpretablePlanner {
     }
     Interpretable[] established = asEstablished(args);
     return new EvalNe(expr.getId(), established[0], established[1]);
+  }
+
+  private Interpretable specializeExactMapEquality(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments, boolean inequality) {
+    String requiredOverload = inequality ? Overloads.NotEquals : Overloads.Equals;
+    Call call = expr.getCallExpr();
+    if (!nativeCertifiedHostAggregatePlanning()
+        || !resolvedFunction.overloadId.equals(requiredOverload)
+        || !exactStandardImplementation(expr)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[0] instanceof NativeMapSourceCapability left)
+        || !(arguments[1] instanceof NativeMapSourceCapability right)
+        || !left.exactMapSource()
+        || !right.exactMapSource()
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    Type leftType = typeMap.get(call.getArgs(0).getId());
+    Type rightType = typeMap.get(call.getArgs(1).getId());
+    if (leftType == null
+        || leftType.getTypeKindCase() != Type.TypeKindCase.MAP_TYPE
+        || !leftType.equals(rightType)) {
+      return null;
+    }
+    NativeScalarKind keyKind = nativeKind(leftType.getMapType().getKeyType());
+    if (keyKind == null || keyKind == NativeScalarKind.DOUBLE || keyKind == NativeScalarKind.NULL) {
+      return null;
+    }
+    ExactAggregateTypeAdapter exactAdapter = (ExactAggregateTypeAdapter) adapter;
+    CheckedValueMaterializer keyMaterializer =
+        new CheckedValueMaterializer(exactAdapter, leftType.getMapType().getKeyType());
+    CheckedValueMaterializer valueMaterializer =
+        new CheckedValueMaterializer(exactAdapter, leftType.getMapType().getValueType());
+    return inequality
+        ? new NativeExactMapInequality(
+            expr.getId(), arguments[0], arguments[1], keyMaterializer, valueMaterializer)
+        : new NativeExactMapEquality(
+            expr.getId(), arguments[0], arguments[1], keyMaterializer, valueMaterializer);
   }
 
   /** planCallLogicalAnd generates a logical and (&&) Interpretable. */
@@ -1301,6 +1423,11 @@ final class Planner implements InterpretablePlanner {
         return null;
       }
       opAttr.addQualifier(qual);
+      Interpretable mapIndex =
+          specializeExactMapIndex(expr, resolvedFunction, opType, op, indConst, opAttr);
+      if (mapIndex != opAttr) {
+        return mapIndex;
+      }
       if (resolvedFunction.nativeDescriptor() != null
           && resolvedFunction.overloadId.equals(Overloads.IndexMap)
           && topLevelReference(operandExpr) != null
@@ -1338,7 +1465,7 @@ final class Planner implements InterpretablePlanner {
         return null;
       }
       establishedOp.addQualifier(qual);
-      return establishedOp;
+      return specializeDynamicExactMapIndex(expr, resolvedFunction, opType, op, ind, establishedOp);
     }
     InterpretableAttribute indQual = relativeAttr(expr.getId(), asEstablished(ind));
     if (indQual == null) {
@@ -1349,9 +1476,257 @@ final class Planner implements InterpretablePlanner {
       return null;
     }
     establishedOp.addQualifier(indQual);
+    Interpretable mapIndex =
+        specializeDynamicExactMapIndex(expr, resolvedFunction, opType, op, ind, establishedOp);
+    if (mapIndex != establishedOp) {
+      return mapIndex;
+    }
     return specializeDynamicTopLevelListIndex(
         expr, resolvedFunction, operandExpr, opType, op, ind, establishedOp);
   }
+
+  private Interpretable specializeExactMapIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Type operandType,
+      Interpretable operand,
+      InterpretableConst index,
+      InterpretableAttribute established) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.IndexMap)
+        || !(operand instanceof NativeMapSourceCapability source)
+        || !source.exactMapSource()
+        || operandType == null
+        || operandType.getTypeKindCase() != Type.TypeKindCase.MAP_TYPE) {
+      return established;
+    }
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    ExactMapKey key = exactMapKey(indexExpression, index, operandType.getMapType().getKeyType());
+    Type resultType = typeMap.get(expr.getId());
+    if (key == null
+        || resultType == null
+        || !resultType.equals(operandType.getMapType().getValueType())) {
+      return established;
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (hasNullType(expr.getId())) {
+      return new NativeNullMapIndex(
+          expr.getId(), adapter, established.attr(), source, key.hostValue, key.celValue);
+    }
+    if (resultType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE
+        && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
+      return new NativeMapListIndex(
+          expr.getId(),
+          source,
+          key.hostValue,
+          key.celValue,
+          new CheckedAggregateMaterializer(exactAdapter, resultType));
+    }
+    if (resultType.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE
+        && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
+      return new NativeMapMapIndex(
+          expr.getId(),
+          source,
+          key.hostValue,
+          key.celValue,
+          new CheckedAggregateMaterializer(exactAdapter, resultType));
+    }
+    if (resultType.getTypeKindCase() == Type.TypeKindCase.MESSAGE_TYPE
+        && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
+      return new NativeMapObjectIndex(
+          expr.getId(),
+          adapter,
+          established.attr(),
+          attrFactory,
+          source,
+          key.hostValue,
+          key.celValue,
+          new CheckedValueMaterializer(exactAdapter, resultType));
+    }
+    return established;
+  }
+
+  private Interpretable specializeDynamicExactMapIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Type operandType,
+      Interpretable operand,
+      Interpretable index,
+      InterpretableAttribute established) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.IndexMap)
+        || !(operand instanceof NativeMapSourceCapability source)
+        || !source.exactMapSource()
+        || operandType == null
+        || operandType.getTypeKindCase() != Type.TypeKindCase.MAP_TYPE) {
+      return established;
+    }
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    NativeMapDynamicKey dynamicKey =
+        dynamicMapKey(
+            indexExpression,
+            index,
+            operandType.getMapType().getKeyType(),
+            adapter instanceof ExactAggregateTypeAdapter exactAdapter
+                ? new CheckedValueMaterializer(
+                    exactAdapter, operandType.getMapType().getValueType())
+                : null);
+    if (dynamicKey == null) {
+      return established;
+    }
+    Type resultType = typeMap.get(expr.getId());
+    if (resultType == null || !resultType.equals(operandType.getMapType().getValueType())) {
+      return established;
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanMapIndex(
+          expr.getId(), adapter, established.attr(), source, dynamicKey);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntMapIndex(expr.getId(), adapter, established.attr(), source, dynamicKey);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintMapIndex(expr.getId(), adapter, established.attr(), source, dynamicKey);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleMapIndex(
+          expr.getId(), adapter, established.attr(), source, dynamicKey);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringMapIndex(
+          expr.getId(), adapter, established.attr(), source, dynamicKey);
+    }
+    return hasNullType(expr.getId())
+        ? new NativeNullMapIndex(expr.getId(), adapter, established.attr(), source, dynamicKey)
+        : established;
+  }
+
+  private NativeStringCapability dynamicStringKey(
+      Expr expression, Interpretable plannedExpression) {
+    if (!hasPrimitiveType(expression.getId(), PrimitiveType.STRING)) {
+      return null;
+    }
+    if (plannedExpression instanceof NativeStringCapability nativeString) {
+      return nativeString;
+    }
+    if (!(plannedExpression instanceof InterpretableAttribute attribute)
+        || expression.getExprKindCase() != Expr.ExprKindCase.SELECT_EXPR) {
+      return null;
+    }
+    return topLevelReference(expression.getSelectExpr().getOperand()) != null
+        ? new NativeStringAttr(expression.getId(), adapter, attribute.attr())
+        : null;
+  }
+
+  private NativeMapDynamicKey dynamicMapKey(
+      Expr expression,
+      Interpretable plannedExpression,
+      Type declaredKeyType,
+      CheckedValueMaterializer valueMaterializer) {
+    Type expressionType = typeMap.get(expression.getId());
+    if (expressionType == null
+        || !expressionType.equals(declaredKeyType)
+        || declaredKeyType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE) {
+      return null;
+    }
+    return switch (declaredKeyType.getPrimitive()) {
+      case STRING -> {
+        NativeStringCapability capability = dynamicStringKey(expression, plannedExpression);
+        yield capability != null ? NativeMapDynamicKey.string(capability, valueMaterializer) : null;
+      }
+      case BOOL -> {
+        NativeBooleanCapability capability = dynamicBooleanKey(expression, plannedExpression);
+        yield capability != null ? NativeMapDynamicKey.bool(capability, valueMaterializer) : null;
+      }
+      case INT64 -> {
+        NativeIntCapability capability = dynamicIntKey(expression, plannedExpression);
+        yield capability != null
+            ? NativeMapDynamicKey.integer(capability, valueMaterializer)
+            : null;
+      }
+      default -> null;
+    };
+  }
+
+  private NativeBooleanCapability dynamicBooleanKey(
+      Expr expression, Interpretable plannedExpression) {
+    if (plannedExpression instanceof NativeBooleanCapability nativeBoolean) {
+      return nativeBoolean;
+    }
+    if (!(plannedExpression instanceof InterpretableAttribute attribute)
+        || expression.getExprKindCase() != Expr.ExprKindCase.SELECT_EXPR) {
+      return null;
+    }
+    return topLevelReference(expression.getSelectExpr().getOperand()) != null
+        ? new NativeBooleanAttr(expression.getId(), adapter, attribute.attr())
+        : null;
+  }
+
+  private NativeIntCapability dynamicIntKey(Expr expression, Interpretable plannedExpression) {
+    if (plannedExpression instanceof NativeIntCapability nativeInt) {
+      return nativeInt;
+    }
+    if (!(plannedExpression instanceof InterpretableAttribute attribute)
+        || expression.getExprKindCase() != Expr.ExprKindCase.SELECT_EXPR) {
+      return null;
+    }
+    return topLevelReference(expression.getSelectExpr().getOperand()) != null
+        ? new NativeIntAttr(expression.getId(), adapter, attribute.attr())
+        : null;
+  }
+
+  private ExactMapKey exactMapKey(Expr expression, Interpretable planned, Type declaredKeyType) {
+    if (!(planned instanceof InterpretableConst constant)
+        || expression.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR) {
+      return null;
+    }
+    Type keyType = typeMap.get(expression.getId());
+    if (keyType == null
+        || !keyType.equals(declaredKeyType)
+        || keyType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE) {
+      return null;
+    }
+    return switch (keyType.getPrimitive()) {
+      case STRING ->
+          expression.getConstExpr().getConstantKindCase() == Constant.ConstantKindCase.STRING_VALUE
+              ? new ExactMapKey(expression.getConstExpr().getStringValue(), constant.value())
+              : null;
+      case BOOL ->
+          expression.getConstExpr().getConstantKindCase() == Constant.ConstantKindCase.BOOL_VALUE
+              ? new ExactMapKey(expression.getConstExpr().getBoolValue(), constant.value())
+              : null;
+      case INT64 ->
+          expression.getConstExpr().getConstantKindCase() == Constant.ConstantKindCase.INT64_VALUE
+              ? new ExactMapKey(expression.getConstExpr().getInt64Value(), constant.value())
+              : null;
+      default -> null;
+    };
+  }
+
+  private record ExactMapKey(Object hostValue, Val celValue) {}
 
   private Interpretable specializeScalarAttribute(Expr expr, InterpretableAttribute attribute) {
     if (!nativeScalarPlanning()) {
@@ -2042,7 +2417,9 @@ final class Planner implements InterpretablePlanner {
   }
 
   private boolean retainedListSource(Expr expression, NativeListSourceCapability source) {
-    return topLevelReference(expression) != null || source instanceof NativeExactListFieldAttr;
+    return topLevelReference(expression) != null
+        || source instanceof NativeMapListIndex
+        || source instanceof NativeExactListFieldAttr;
   }
 
   /** planConst generates a constant valued Interpretable. */

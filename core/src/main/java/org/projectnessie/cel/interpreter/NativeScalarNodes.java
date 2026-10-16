@@ -284,6 +284,35 @@ final class NativeExactAggregateIdent extends EvalExactAggregateIdent
   }
 }
 
+final class NativeExactMapIdent extends EvalExactAggregateIdent
+    implements NativeMapSourceCapability {
+  NativeExactMapIdent(
+      long id,
+      String name,
+      TypeAdapter adapter,
+      CheckedAggregateMaterializer materializer,
+      boolean partialEval) {
+    super(id, name, adapter, materializer, partialEval);
+  }
+
+  @Override
+  public Object evalRaw(Activation activation) {
+    return resolveRaw(activation);
+  }
+
+  @Override
+  public Val materializeResolvedMap(Object value) {
+    return value instanceof Val val && (isError(val) || isUnknown(val))
+        ? val
+        : materializer.materialize(value);
+  }
+
+  @Override
+  public boolean exactMapSource() {
+    return true;
+  }
+}
+
 class NativeIntBinary extends EvalBinary implements NativeIntCapability {
   private final NativeArithmetic operation;
 

@@ -21,6 +21,7 @@ import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 import static org.projectnessie.cel.interpreter.ValueSignal.signal;
 
+import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
@@ -120,6 +121,41 @@ final class NativeStringAttr extends NativePlainAttr implements NativeStringCapa
   }
 }
 
+final class NativeStringMapObjectField extends NativeScalarAttr implements NativeStringCapability {
+  private final NativeMapObjectIndex source;
+  private final FieldType fieldType;
+
+  NativeStringMapObjectField(
+      long id,
+      TypeAdapter adapter,
+      Attribute attribute,
+      NativeMapObjectIndex source,
+      FieldType fieldType) {
+    super(id, adapter, attribute);
+    this.source = source;
+    this.fieldType = fieldType;
+  }
+
+  @Override
+  public String evalString(Activation activation) {
+    Object target = source.selectRaw(activation);
+    if (target == null || target instanceof Val) {
+      Val value = source.materializeSelected(target);
+      if (isError(value) || isUnknown(value)) {
+        throw signal(value);
+      }
+      target = value.value();
+    }
+    try {
+      return NativeSupport.stringValue(adapter, fieldType.getFrom.getFrom(target));
+    } catch (ValueSignal failure) {
+      throw failure;
+    } catch (Exception failure) {
+      throw signal(newErr(failure, failure.toString()));
+    }
+  }
+}
+
 final class NativeNullAttr extends NativePlainAttr implements NativeNullCapability {
   NativeNullAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
@@ -204,5 +240,27 @@ final class NativeExactListFieldAttr extends EvalExactAggregateFieldAttr
   @Override
   public boolean directListRepresentation(Object value) {
     return materializer.acceptsListRepresentation(value);
+  }
+}
+
+final class NativeExactMapFieldAttr extends EvalExactAggregateFieldAttr
+    implements NativeMapSourceCapability {
+  NativeExactMapFieldAttr(long id, Attribute attribute, CheckedAggregateMaterializer materializer) {
+    super(id, attribute, materializer);
+  }
+
+  @Override
+  public Object evalRaw(Activation activation) {
+    return resolveRaw(activation);
+  }
+
+  @Override
+  public Val materializeResolvedMap(Object value) {
+    return materializeField(value);
+  }
+
+  @Override
+  public boolean exactMapSource() {
+    return true;
   }
 }
