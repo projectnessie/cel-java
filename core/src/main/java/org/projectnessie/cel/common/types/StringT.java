@@ -47,6 +47,7 @@ import org.projectnessie.cel.common.types.traits.Matcher;
 import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** String type implementation which supports addition, comparison, matching, and size functions. */
 public final class StringT extends BaseVal implements Adder, Comparer, Matcher, Receiver, Sizer {
@@ -90,6 +91,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     if (!(other instanceof StringT o)) {
       return noSuchOverload(this, "add", other);
     }
+    OperationCheckpoints.beforeConcat(s, o.s);
     return new StringT(s + o.s);
   }
 
