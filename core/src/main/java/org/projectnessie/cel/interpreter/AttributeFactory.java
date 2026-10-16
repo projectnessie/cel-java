@@ -24,7 +24,6 @@ import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.maybeNoSuchOverloadErr;
 import static org.projectnessie.cel.common.types.Err.noSuchAttributeException;
 import static org.projectnessie.cel.common.types.Err.noSuchKey;
-import static org.projectnessie.cel.common.types.Err.noSuchKeyException;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.Err.throwErrorAsIllegalStateException;
 import static org.projectnessie.cel.common.types.IntT.intOf;
@@ -494,10 +493,8 @@ record AbsoluteAttribute(
       if (op2 instanceof Err) {
         return op2;
       }
-      if (op2 == null) {
-        break;
-      }
-      op = op2;
+      // Host lists and maps can hold Java null, which is a CEL null value.
+      op = op2 != null ? op2 : NullValue;
     }
     return op;
   }
@@ -868,19 +865,20 @@ final class StringQualifier implements Coster, ConstantQualifierEquator, Qualifi
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     String s = value;
     if (obj instanceof Map m) {
-      obj = m.get(s);
-      if (obj == null) {
-        if (m.containsKey(s)) {
-          return NullValue;
+      obj = HostMaps.get(m, s);
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(s);
       }
-    } else if (isUnknown(obj)) {
-      return obj;
-    } else {
-      return refResolve(adapter, celValue, obj);
+      return obj != null ? obj : NullValue;
     }
-    return obj;
+    if (isUnknown(obj)) {
+      return obj;
+    }
+    return refResolve(adapter, celValue, obj);
   }
 
   /** Value implements the ConstantQualifier interface */
@@ -944,30 +942,34 @@ final class DoubleQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     double i = value;
     if (obj instanceof Map m) {
-      obj = m.get(i);
-      if (obj == null) {
-        obj = m.get((int) i);
+      // Only an integral value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
+      obj = HostMaps.get(m, i);
+      if (obj == HostMaps.ABSENT && intKey) {
+        obj = HostMaps.get(m, (int) i);
       }
-      if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
-          return null;
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(i);
       }
       return obj;
     }
     if (obj.getClass().isArray()) {
       int l = Array.getLength(obj);
-      if (i < 0 || i >= l) {
-        throw indexOutOfBoundsException(i);
+      if (i != (int) i || i < 0 || i >= l) {
+        // A non-integral index is an error, as for the adapted list.
+        return refResolve(adapter, celValue, obj);
       }
       obj = Array.get(obj, (int) i);
       return obj;
     }
     if (obj instanceof List list) {
       int l = list.size();
-      if (i < 0 || i >= l) {
-        throw indexOutOfBoundsException(i);
+      if (i != (int) i || i < 0 || i >= l) {
+        return refResolve(adapter, celValue, obj);
       }
       obj = list.get((int) i);
       return obj;
@@ -1041,15 +1043,18 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     long i = value;
     if (obj instanceof Map m) {
-      obj = m.get(i);
-      if (obj == null) {
-        obj = m.get((int) i);
+      // Only a value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
+      obj = HostMaps.get(m, i);
+      if (obj == HostMaps.ABSENT && intKey) {
+        obj = HostMaps.get(m, (int) i);
       }
-      if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
-          return null;
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(i);
       }
       return obj;
     }
@@ -1138,16 +1143,21 @@ final class UintQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     long i = value;
     if (obj instanceof Map m) {
-      obj = m.get(ULong.valueOf(i));
-      if (obj == null) {
-        throw noSuchKeyException(i);
+      obj = HostMaps.get(m, ULong.valueOf(i));
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
+        }
       }
       return obj;
     }
     if (obj.getClass().isArray()) {
       int l = Array.getLength(obj);
-      if (i < 0 && i >= l) {
-        throw indexOutOfBoundsException(i);
+      // An index of 2^63 or more is negative as a signed long.
+      if (i < 0 || i >= l) {
+        return refResolve(adapter, celValue, obj);
       }
       obj = Array.get(obj, (int) i);
       return obj;
@@ -1218,12 +1228,13 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     boolean b = value;
     if (obj instanceof Map m) {
-      obj = m.get(b);
-      if (obj == null) {
-        if (m.containsKey(b)) {
-          return null;
+      obj = HostMaps.get(m, b);
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(b);
       }
     } else if (isUnknown(obj)) {
       return obj;
@@ -1265,6 +1276,35 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
         + ", adapter="
         + adapter
         + '}';
+  }
+}
+
+/**
+ * Guarded single-key probes of host maps. A restricted map, such as a {@link java.util.TreeMap},
+ * throws for a key of another type; that counts as absent, and absent is distinguished from a
+ * present {@code null} value.
+ */
+final class HostMaps {
+  /** Returned by {@link #get} when the map has no entry for the key. */
+  static final Object ABSENT = new Object();
+
+  private HostMaps() {}
+
+  /**
+   * Looks up one key representation in a host map. Constant qualifiers probe the Java key forms
+   * first and then the CEL value, for example for {@code Map.of(stringOf("a"), intOf(1))}, before
+   * falling back to the adapted map. A map can mix Java and CEL value keys, so this does not infer
+   * the key representation from other entries.
+   */
+  @SuppressWarnings("rawtypes")
+  static Object get(Map m, Object key) {
+    try {
+      Object value = m.get(key);
+      return value != null || m.containsKey(key) ? value : ABSENT;
+    } catch (ClassCastException | NullPointerException e) {
+      // A sorted or otherwise restricted map rejects keys it cannot contain.
+      return ABSENT;
+    }
   }
 }
 
