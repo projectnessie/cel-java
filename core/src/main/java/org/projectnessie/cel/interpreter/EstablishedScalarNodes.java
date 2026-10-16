@@ -94,7 +94,8 @@ class EvalIdent extends AbstractEval implements Coster {
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(Activation ctx) {
-    if (partialEval && ctx instanceof PartialActivation partialActivation) {
+    PartialActivation partialActivation = partialEval ? PartialActivations.find(ctx, name) : null;
+    if (partialActivation != null) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -119,7 +120,8 @@ class EvalIdent extends AbstractEval implements Coster {
 
   @SuppressWarnings("DuplicatedCode")
   protected final Object resolveRaw(Activation ctx) {
-    if (partialEval && ctx instanceof PartialActivation partialActivation) {
+    PartialActivation partialActivation = partialEval ? PartialActivations.find(ctx, name) : null;
+    if (partialActivation != null) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -154,6 +156,28 @@ class EvalIdent extends AbstractEval implements Coster {
 }
 
 /** Checked aggregate identifier whose ordinary evaluation uses exact checked materialization. */
+class EvalExactAggregateIdent extends EvalIdent {
+  final CheckedAggregateMaterializer materializer;
+
+  EvalExactAggregateIdent(
+      long id,
+      String name,
+      TypeAdapter adapter,
+      CheckedAggregateMaterializer materializer,
+      boolean partialEval) {
+    super(id, name, adapter, partialEval);
+    this.materializer = materializer;
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Object value = resolveRaw(ctx);
+    return value instanceof Val val && isUnknownOrError(val)
+        ? val
+        : materializer.materialize(value);
+  }
+}
+
 class EvalConst extends AbstractEval implements InterpretableConst, Coster {
   private final Val val;
 

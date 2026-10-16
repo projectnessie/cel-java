@@ -40,6 +40,7 @@ import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EnvOption.homogeneousAggregateLiterals;
 import static org.projectnessie.cel.EnvOption.macros;
 import static org.projectnessie.cel.EnvOption.types;
+import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
 import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
 import static org.projectnessie.cel.EvalOption.OptPartialEval;
 import static org.projectnessie.cel.EvalOption.OptTrackState;
@@ -68,6 +69,9 @@ import com.google.api.expr.v1alpha1.Expr.Call;
 import com.google.api.expr.v1alpha1.Expr.Ident;
 import com.google.api.expr.v1alpha1.ParsedExpr;
 import com.google.api.expr.v1alpha1.Type;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -630,6 +634,58 @@ public class CELTest {
     //	if obj != types.True {
     //		t.Errorf("got %v, wanted true", out)
     //	}
+  }
+
+  @Test
+  void partialEvaluationAppliesPatternsWithGlobalsAndInsideComprehensions() {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("a", Decls.Int),
+                Decls.newVar("b", Decls.Int),
+                Decls.newVar("x", Decls.Int),
+                Decls.newVar("xs", Decls.newListType(Decls.Int))));
+    Map<String, Object> bindings = Map.of("a", 1L, "b", 2L, "x", 1L, "xs", List.of(1L, 2L));
+    Map<String, Object> withoutGlobal = Map.of("a", 1L, "x", 1L, "xs", List.of(1L, 2L));
+
+    for (EvalOption[] options :
+        List.of(
+            new EvalOption[] {OptPartialEval},
+            new EvalOption[] {OptPartialEval, OptDisableNativeEval})) {
+      for (boolean withGlobals : List.of(false, true)) {
+        Object vars =
+            withGlobals
+                ? partialVars(withoutGlobal, attributePattern("a"), attributePattern("x"))
+                : partialVars(bindings, attributePattern("a"), attributePattern("x"));
+        for (String expression :
+            List.of(
+                "a == 1",
+                "a + b == 3",
+                "xs.exists(e, e == a)",
+                "[1, 2].exists(e, e == a)",
+                "xs.map(e, e + a)[0] == 2")) {
+          Ast ast = env.compile(expression).getAst();
+          Program program =
+              withGlobals
+                  ? env.program(ast, evalOptions(options), globals(Map.of("b", 2L)))
+                  : env.program(ast, evalOptions(options));
+          assertThat(program.eval(vars).getVal())
+              .as("%s globals=%s %s", expression, withGlobals, Arrays.toString(options))
+              .isInstanceOf(UnknownT.class);
+        }
+        // A comprehension variable shadows the root variable a pattern names.
+        for (String expression : List.of("xs.exists(x, x == 2)", "xs.all(x, x > 0)")) {
+          Ast ast = env.compile(expression).getAst();
+          Program program =
+              withGlobals
+                  ? env.program(ast, evalOptions(options), globals(Map.of("b", 2L)))
+                  : env.program(ast, evalOptions(options));
+          assertThat(program.eval(vars).getVal())
+              .as("%s globals=%s %s", expression, withGlobals, Arrays.toString(options))
+              .isSameAs(True);
+        }
+      }
+    }
   }
 
   @Test

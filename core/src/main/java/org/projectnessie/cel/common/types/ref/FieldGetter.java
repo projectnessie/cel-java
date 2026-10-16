@@ -15,8 +15,22 @@
  */
 package org.projectnessie.cel.common.types.ref;
 
-/** FieldGetter is used to get the field value from an input object, if set. */
+/**
+ * Reads a field from a host object.
+ *
+ * <p>A getter is associated with a field through {@link FieldType}. The supplied target is an
+ * instance accepted by the owning {@link TypeProvider}; the returned Java value is subsequently
+ * adapted through the environment's {@link TypeAdapter}. A getter may return Java {@code null} for
+ * a present CEL null value. Implementations must be safe for every concurrent use supported by the
+ * provider and must not mutate the target.
+ */
 @FunctionalInterface
 public interface FieldGetter {
+  /**
+   * Reads the field value from {@code target}.
+   *
+   * @param target host object containing the field
+   * @return the field's host representation, possibly {@code null}
+   */
   Object getFrom(Object target);
 }
