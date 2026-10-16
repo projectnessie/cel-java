@@ -85,6 +85,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -105,7 +106,7 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 
-public final class ProtoTypeRegistry
+public class ProtoTypeRegistry
     implements TypeRegistry, StandardScalarTypeAdapter, StandardScalarFieldProvider {
   private static final ProtoTypeRegistry DEFAULT_REGISTRY = newDefaultRegistry();
 
@@ -113,8 +114,7 @@ public final class ProtoTypeRegistry
   private final Map<String, Map<String, FieldType>> fieldTypeCache;
   private final Db pbdb;
 
-  private ProtoTypeRegistry(
-      Map<String, org.projectnessie.cel.common.types.ref.Type> revTypeMap, Db pbdb) {
+  ProtoTypeRegistry(Map<String, org.projectnessie.cel.common.types.ref.Type> revTypeMap, Db pbdb) {
     this.revTypeMap = revTypeMap;
     this.fieldTypeCache = new ConcurrentHashMap<>();
     this.pbdb = pbdb;
@@ -127,6 +127,28 @@ public final class ProtoTypeRegistry
    */
   public static ProtoTypeRegistry newRegistry(Message... types) {
     ProtoTypeRegistry p = DEFAULT_REGISTRY.copy();
+    for (Message msgType : types) {
+      p.registerMessage(msgType);
+    }
+    return p;
+  }
+
+  /**
+   * Returns an opt-in protobuf registry whose supported aggregate fields expose certified exact
+   * Java representations.
+   *
+   * <p>The returned registry remains a {@link ProtoTypeRegistry}. Unsupported aggregate fields and
+   * all scalar fields retain the default protobuf behavior. Registration and representation binding
+   * otherwise follow {@link #newRegistry(Message...)}.
+   *
+   * @param types representative protobuf messages to register
+   * @return an independent registry with exact aggregate adaptation enabled
+   * @throws NullPointerException if {@code types} or an element is null
+   */
+  public static TypeRegistry newExactAggregateRegistry(Message... types) {
+    ProtoTypeRegistry p =
+        new ExactProtoTypeRegistry(
+            new HashMap<>(DEFAULT_REGISTRY.revTypeMap), DEFAULT_REGISTRY.pbdb.copy());
     for (Message msgType : types) {
       p.registerMessage(msgType);
     }
@@ -194,7 +216,12 @@ public final class ProtoTypeRegistry
    */
   @Override
   public ProtoTypeRegistry copy() {
-    return new ProtoTypeRegistry(new HashMap<>(this.revTypeMap), pbdb.copy());
+    return newCopy(new HashMap<>(this.revTypeMap), pbdb.copy());
+  }
+
+  ProtoTypeRegistry newCopy(
+      Map<String, org.projectnessie.cel.common.types.ref.Type> copiedTypes, Db copiedDb) {
+    return new ProtoTypeRegistry(copiedTypes, copiedDb);
   }
 
   @Override
@@ -257,7 +284,7 @@ public final class ProtoTypeRegistry
       return null;
     }
     FieldTester descriptorTester = field::hasField;
-    FieldGetter descriptorGetter = target -> field.getField(target, this);
+    FieldGetter descriptorGetter = descriptorValueGetter(field);
     PbTypeDescription type = pbdb.describeType(messageType);
     FieldGetter generatedGetter = type != null ? GeneratedFieldAccessor.create(type, field) : null;
     FieldGetter objectGetter = generatedGetter;
@@ -277,10 +304,12 @@ public final class ProtoTypeRegistry
     }
     FieldGetter getter =
         generatedGetter != null
-            ? bindGeneratedGetter(type, field, generatedGetter, tester)
+            ? bindGeneratedGetter(type, field, generatedGetter, tester, descriptorGetter)
             : descriptorGetter;
     FieldGetter optimizedObjectGetter =
-        objectGetter != null ? bindGeneratedGetter(type, field, objectGetter, tester) : null;
+        objectGetter != null
+            ? bindGeneratedGetter(type, field, objectGetter, tester, descriptorGetter)
+            : null;
     return new ProtoFieldType(
         field.checkedType(), tester, getter, generatedTester, optimizedObjectGetter);
   }
@@ -289,7 +318,8 @@ public final class ProtoTypeRegistry
       PbTypeDescription type,
       FieldDescription field,
       FieldGetter generatedGetter,
-      FieldTester tester) {
+      FieldTester tester,
+      FieldGetter descriptorGetter) {
     Class<?> generatedType = type.reflectType();
     if (field.isWrapper() && !field.descriptor().isRepeated()) {
       return target ->
@@ -299,16 +329,32 @@ public final class ProtoTypeRegistry
                   : generatedGetter.getFrom(target)
               : field.getField(target, this);
     }
-    if (field.generatedValueNeedsAdaptation()) {
+    UnaryOperator<Object> normalizer = generatedValueNormalizer(field);
+    if (normalizer == null) {
       return target ->
           generatedType.isInstance(target)
-              ? field.adaptGeneratedValue(generatedGetter.getFrom(target), this)
-              : field.getField(target, this);
+              ? generatedGetter.getFrom(target)
+              : descriptorGetter.getFrom(target);
     }
     return target ->
         generatedType.isInstance(target)
-            ? generatedGetter.getFrom(target)
-            : field.getField(target, this);
+            ? normalizer.apply(generatedGetter.getFrom(target))
+            : descriptorGetter.getFrom(target);
+  }
+
+  /**
+   * Returns how values from a field's generated accessor are normalized, or {@code null} when they
+   * are already in their CEL Java representation. Decided once per field, not per read.
+   */
+  UnaryOperator<Object> generatedValueNormalizer(FieldDescription field) {
+    return field.generatedValueNeedsAdaptation()
+        ? value -> field.adaptGeneratedValue(value, this)
+        : null;
+  }
+
+  /** Returns a getter that reads a field through protobuf reflection and normalizes the value. */
+  FieldGetter descriptorValueGetter(FieldDescription field) {
+    return target -> field.getField(target, this);
   }
 
   FieldType findFieldTypeForObjectAccess(
