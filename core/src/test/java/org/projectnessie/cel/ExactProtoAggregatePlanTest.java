@@ -478,6 +478,52 @@ class ExactProtoAggregatePlanTest {
   }
 
   @Test
+  void repeatedFieldsFeedEveryExistingExactListConsumer() throws Exception {
+    TestAllTypes generated =
+        TestAllTypes.newBuilder()
+            .addAllRepeatedInt64(List.of(1L, 2L, 3L))
+            .addRepeatedUint32(-1)
+            .addRepeatedBool(true)
+            .addRepeatedDouble(1.5d)
+            .addRepeatedString("value")
+            .build();
+    DynamicMessage dynamic =
+        DynamicMessage.parseFrom(TestAllTypes.getDescriptor(), generated.toByteString());
+    Env env = exactEnv();
+
+    for (String expression :
+        List.of(
+            "msg.repeated_int64 == [1, 2, 3]",
+            "msg.repeated_int64 != [1, 2]",
+            "2 in msg.repeated_int64",
+            "size(msg.repeated_int64) == 3",
+            "msg.repeated_int64[index] == 2",
+            "msg.repeated_int64.all(v, v > 0)",
+            "msg.repeated_int64.exists(v, v == 3)",
+            "msg.repeated_int64.exists_one(v, v == 2)",
+            "msg.repeated_int64.map(v, v + 1)[0] == 2",
+            "msg.repeated_int64.filter(v, v > 1).size() == 2",
+            "(msg.repeated_int64 + msg.repeated_int64)[4] == 2",
+            "msg.repeated_uint32[0] == 4294967295u",
+            "msg.repeated_bool[0]",
+            "msg.repeated_double[0] == 1.5",
+            "msg.repeated_string[0] == 'value'")) {
+      Ast ast = compile(env, expression);
+      Prog nativeProgram = (Prog) env.program(ast);
+      Prog disabledProgram = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      if (!expression.contains(" == [") && !expression.contains(" != [")) {
+        assertThat(nativeProgram.interpretable.getClass().getSimpleName())
+            .as(expression)
+            .isEqualTo("NativeIsland");
+      }
+      for (Object message : List.of(generated, dynamic)) {
+        Map<String, Object> input = Map.of("msg", message, "index", 1L);
+        assertEquivalent(nativeProgram.eval(input).getVal(), disabledProgram.eval(input).getVal());
+      }
+    }
+  }
+
+  @Test
   void repeatedFieldBoundsAndEmptySizeAgreeWithEstablishedEvaluation() throws Exception {
     TestAllTypes generated =
         TestAllTypes.newBuilder().addAllRepeatedInt64(List.of(1L, 2L, 3L)).build();

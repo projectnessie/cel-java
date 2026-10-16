@@ -699,6 +699,12 @@ final class Planner implements InterpretablePlanner {
       return planCallEqual(expr, resolvedFunc, args);
     if (resolvedFunc.fnName.equals(Operator.NotEquals.id))
       return planCallNotEqual(expr, resolvedFunc, args);
+    if (resolvedFunc.fnName.equals(Operator.Add.id)) {
+      Interpretable concat = specializeListConcat(expr, resolvedFunc, args);
+      if (concat != null) {
+        return concat;
+      }
+    }
     if (resolvedFunc.fnName.equals(Operator.Index.id))
       return planCallIndex(expr, resolvedFunc, args);
     if ("optional_or".equals(resolvedFunc.overloadId)
@@ -741,6 +747,11 @@ final class Planner implements InterpretablePlanner {
       if (exactSetMembership != null) {
         return exactSetMembership;
       }
+      Interpretable concatMembership =
+          specializeScalarListConcatMembership(expr, resolvedFunc, args);
+      if (concatMembership != null) {
+        return concatMembership;
+      }
       Interpretable literalMembership =
           specializeStringListLiteralMembership(expr, resolvedFunc, args);
       if (literalMembership != null) {
@@ -762,6 +773,10 @@ final class Planner implements InterpretablePlanner {
       }
     }
     if (resolvedFunc.fnName.equals(Overloads.Size)) {
+      Interpretable concatSize = specializeListConcatSize(expr, resolvedFunc, args);
+      if (concatSize != null) {
+        return concatSize;
+      }
       Interpretable literalSize = specializeScalarListLiteralSize(expr, resolvedFunc, args);
       if (literalSize != null) {
         return literalSize;
@@ -882,6 +897,59 @@ final class Planner implements InterpretablePlanner {
             established);
     return new EvalSetMembership(
         original, established[0], constantSet.typeName(), constantSet.values());
+  }
+
+  private Interpretable specializeListConcat(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.AddList)
+        || arguments.length != 2
+        || inexactListConcatOperand(arguments[0])
+        || inexactListConcatOperand(arguments[1])) {
+      return null;
+    }
+    Call call = expr.getCallExpr();
+    Type resultType = typeMap.get(expr.getId());
+    Type leftType = typeMap.get(call.getArgs(0).getId());
+    Type rightType = typeMap.get(call.getArgs(1).getId());
+    if (resultType == null
+        || resultType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || !resultType.equals(leftType)
+        || !resultType.equals(rightType)) {
+      return null;
+    }
+    return new NativeListConcat(
+        expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation);
+  }
+
+  private static boolean inexactListConcatOperand(Interpretable operand) {
+    return !(operand instanceof NativeListConcat)
+        && (!(operand instanceof NativeListSourceCapability source) || !source.exactListSource());
+  }
+
+  private Interpretable specializeListConcatSize(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || (!resolvedFunction.overloadId.equals(Overloads.SizeList)
+            && !resolvedFunction.overloadId.equals(Overloads.SizeListInst))
+        || arguments.length != 1
+        || !(arguments[0] instanceof NativeListConcat concat)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return null;
+    }
+    NativeListSourceCapability[] sources = NativeListConcatKernel.collectSources(concat);
+    if (sources == null) {
+      return null;
+    }
+    return new NativeListConcatSize(
+        expr.getId(),
+        resolvedFunction.fnName,
+        resolvedFunction.overloadId,
+        concat,
+        sources,
+        resolvedFunction.implementation);
   }
 
   private Interpretable specializeExactMapSize(
@@ -1209,6 +1277,11 @@ final class Planner implements InterpretablePlanner {
     if (exactMapEquality != null) {
       return exactMapEquality;
     }
+    Interpretable concatEquality =
+        specializeListConcatEquality(expr, resolvedFunction, args, false);
+    if (concatEquality != null) {
+      return concatEquality;
+    }
     Interpretable exactListEquality =
         specializeExactScalarListEquality(expr, resolvedFunction, args);
     if (exactListEquality != null) {
@@ -1288,6 +1361,11 @@ final class Planner implements InterpretablePlanner {
     if (exactMapInequality != null) {
       return exactMapInequality;
     }
+    Interpretable concatInequality =
+        specializeListConcatEquality(expr, resolvedFunction, args, true);
+    if (concatInequality != null) {
+      return concatInequality;
+    }
     Interpretable exactListInequality =
         specializeExactScalarListInequality(expr, resolvedFunction, args);
     if (exactListInequality != null) {
@@ -1344,6 +1422,41 @@ final class Planner implements InterpretablePlanner {
             expr.getId(), arguments[0], arguments[1], keyMaterializer, valueMaterializer)
         : new NativeExactMapEquality(
             expr.getId(), arguments[0], arguments[1], keyMaterializer, valueMaterializer);
+  }
+
+  private Interpretable specializeListConcatEquality(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments, boolean inequality) {
+    String requiredOverload = inequality ? Overloads.NotEquals : Overloads.Equals;
+    if (!nativeCertifiedHostAggregatePlanning()
+        || !resolvedFunction.overloadId.equals(requiredOverload)
+        || !exactStandardImplementation(expr)
+        || arguments.length != 2
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    NativeListConcatEqualityOperand left = NativeListConcatEqualityOperand.from(arguments[0]);
+    NativeListConcatEqualityOperand right = NativeListConcatEqualityOperand.from(arguments[1]);
+    if (left == null || right == null || (!left.concatenated() && !right.concatenated())) {
+      return null;
+    }
+    Call call = expr.getCallExpr();
+    if (call.hasTarget() || call.getArgsCount() != 2) {
+      return null;
+    }
+    Type leftType = typeMap.get(call.getArgs(0).getId());
+    Type rightType = typeMap.get(call.getArgs(1).getId());
+    if (leftType == null
+        || leftType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || !leftType.equals(rightType)) {
+      return null;
+    }
+    NativeScalarKind kind = nativeKind(leftType.getListType().getElemType());
+    if (kind == null || kind == NativeScalarKind.NULL) {
+      return null;
+    }
+    return inequality
+        ? new NativeListConcatInequality(expr.getId(), left, right, kind, adapter)
+        : new NativeListConcatEquality(expr.getId(), left, right, kind, adapter);
   }
 
   /** planCallLogicalAnd generates a logical and (&&) Interpretable. */
@@ -1510,6 +1623,11 @@ final class Planner implements InterpretablePlanner {
       if (mapIndex != opAttr) {
         return mapIndex;
       }
+      Interpretable concatIndex =
+          specializeListConcatIndex(expr, resolvedFunction, op, indConst, opAttr);
+      if (concatIndex != opAttr) {
+        return concatIndex;
+      }
       if (resolvedFunction.nativeDescriptor() != null
           && resolvedFunction.overloadId.equals(Overloads.IndexMap)
           && topLevelReference(operandExpr) != null
@@ -1539,7 +1657,7 @@ final class Planner implements InterpretablePlanner {
         return null;
       }
       establishedOp.addQualifier(qual);
-      return establishedOp;
+      return specializeDynamicListConcatIndex(expr, resolvedFunction, op, ind, establishedOp);
     }
     if (ind instanceof InterpretableAttribute indAttr) {
       Qualifier qual = attrFactory.newQualifier(opType, expr.getId(), indAttr);
@@ -1551,7 +1669,12 @@ final class Planner implements InterpretablePlanner {
         return null;
       }
       establishedOp.addQualifier(qual);
-      return specializeDynamicExactMapIndex(expr, resolvedFunction, opType, op, ind, establishedOp);
+      Interpretable mapIndex =
+          specializeDynamicExactMapIndex(expr, resolvedFunction, opType, op, ind, establishedOp);
+      if (mapIndex != establishedOp) {
+        return mapIndex;
+      }
+      return specializeDynamicListConcatIndex(expr, resolvedFunction, op, ind, establishedOp);
     }
     InterpretableAttribute indQual = relativeAttr(expr.getId(), asEstablished(ind));
     if (indQual == null) {
@@ -1567,8 +1690,133 @@ final class Planner implements InterpretablePlanner {
     if (mapIndex != establishedOp) {
       return mapIndex;
     }
+    Interpretable concatIndex =
+        specializeDynamicListConcatIndex(expr, resolvedFunction, op, ind, establishedOp);
+    if (concatIndex != establishedOp) {
+      return concatIndex;
+    }
     return specializeDynamicTopLevelListIndex(
         expr, resolvedFunction, operandExpr, opType, op, ind, establishedOp);
+  }
+
+  private Interpretable specializeListConcatIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Interpretable operand,
+      InterpretableConst index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || !(operand instanceof NativeListConcat concat)
+        || indexExpression.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR
+        || indexExpression.getConstExpr().getConstantKindCase()
+            != Constant.ConstantKindCase.INT64_VALUE
+        || !hasPrimitiveType(indexExpression.getId(), PrimitiveType.INT64)) {
+      return established;
+    }
+    long indexValue = index.value().intValue();
+    NativeListSourceCapability[] sources = NativeListConcatKernel.collectSources(concat);
+    if (sources == null) {
+      return established;
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    if (hasNullType(expr.getId())) {
+      return new NativeNullListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, indexValue);
+    }
+    return supportsMaterializedListConcatIndex(expr)
+        ? new NativeValueListConcatIndex(
+            expr.getId(), adapter, established.attr(), concat, sources, indexValue)
+        : established;
+  }
+
+  private Interpretable specializeDynamicListConcatIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Interpretable operand,
+      Interpretable index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || !(operand instanceof NativeListConcat concat)
+        || !(index instanceof NativeIntCapability nativeIndex)
+        || !hasPrimitiveType(indexExpression.getId(), PrimitiveType.INT64)) {
+      return established;
+    }
+    NativeListSourceCapability[] sources = NativeListConcatKernel.collectSources(concat);
+    if (sources == null) {
+      return established;
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    if (hasNullType(expr.getId())) {
+      return new NativeNullListConcatIndex(
+          expr.getId(), adapter, established.attr(), concat, sources, nativeIndex);
+    }
+    return supportsMaterializedListConcatIndex(expr)
+        ? new NativeValueListConcatIndex(
+            expr.getId(), adapter, established.attr(), concat, sources, nativeIndex)
+        : established;
+  }
+
+  private boolean supportsMaterializedListConcatIndex(Expr expr) {
+    Call call = expr.getCallExpr();
+    Expr operandExpression = call.hasTarget() ? call.getTarget() : call.getArgs(0);
+    Type listType = typeMap.get(operandExpression.getId());
+    Type resultType = typeMap.get(expr.getId());
+    if (listType == null
+        || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || !listType.getListType().getElemType().equals(resultType)) {
+      return false;
+    }
+    return switch (resultType.getTypeKindCase()) {
+      case PRIMITIVE -> resultType.getPrimitive() == PrimitiveType.BYTES;
+      case WRAPPER, WELL_KNOWN, MESSAGE_TYPE, DYN, LIST_TYPE, MAP_TYPE -> true;
+      default -> false;
+    };
   }
 
   private Interpretable specializeExactMapIndex(
@@ -2157,6 +2405,44 @@ final class Planner implements InterpretablePlanner {
     }
     return new NativeStringListLiteralMembership(
         expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation);
+  }
+
+  private Interpretable specializeScalarListConcatMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[1] instanceof NativeListConcat concat)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    Type needleType = typeMap.get(call.getArgs(0).getId());
+    Type listType = typeMap.get(call.getArgs(1).getId());
+    if (listType == null
+        || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || needleType == null
+        || !needleType.equals(listType.getListType().getElemType())) {
+      return null;
+    }
+    NativeScalarKind kind = nativeKind(needleType);
+    NativeListTraversalPlan traversal = NativeListTraversalPlan.concat(concat);
+    return kind != null
+            && kind != NativeScalarKind.NULL
+            && supportsNativeKind(kind, arguments[0])
+            && traversal != null
+        ? new NativeScalarListConcatMembership(
+            expr.getId(),
+            arguments[0],
+            concat,
+            traversal,
+            resolvedFunction.implementation,
+            kind,
+            adapter)
+        : null;
   }
 
   private Interpretable specializeTopLevelStringListMembership(
@@ -3163,6 +3449,9 @@ final class Planner implements InterpretablePlanner {
   }
 
   private NativeListTraversalPlan retainedListTraversal(Expr expression, Interpretable range) {
+    if (range instanceof NativeListConcat concat) {
+      return NativeListTraversalPlan.concat(concat);
+    }
     if (range instanceof NativeListSourceCapability source
         && retainedListSource(expression, source)) {
       return NativeListTraversalPlan.singleSource(source);

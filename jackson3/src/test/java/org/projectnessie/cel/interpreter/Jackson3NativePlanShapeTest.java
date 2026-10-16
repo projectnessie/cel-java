@@ -77,6 +77,39 @@ class Jackson3NativePlanShapeTest {
   }
 
   @Test
+  void plansRepeatedExactListFieldsAsOneNativeConcatConsumer() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    var env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(Input.class),
+            declarations(Decls.newVar("input", Decls.newObjectType(Input.class.getName()))));
+    AstIssuesTuple result = env.compile("size(input.numbers + input.numbers + input.numbers)");
+    assertThat(result.hasIssues()).withFailMessage(result.getIssues()::toString).isFalse();
+    var checked = astToCheckedExpr(result.getAst());
+
+    Dispatcher dispatcher = newDispatcher();
+    dispatcher.add(standardOverloads());
+    AttributeFactory attributes = newAttributeFactory(defaultContainer, registry, registry);
+    Interpreter establishedInterpreter =
+        newInterpreter(dispatcher, defaultContainer, registry, registry, attributes, false);
+    Interpreter enabledInterpreter =
+        newInterpreter(dispatcher, defaultContainer, registry, registry, attributes, true);
+
+    Interpretable enabled =
+        ((ExprInterpreter) enabledInterpreter).checkedPlanner(checked).plan(checked.getExpr());
+    Interpretable established = establishedInterpreter.newInterpretable(checked);
+
+    assertThat(enabled).isExactlyInstanceOf(NativeIsland.class);
+    assertThat(((NativeIsland) enabled).root()).isExactlyInstanceOf(NativeListConcatSize.class);
+    NativeListConcatSize enabledRoot = (NativeListConcatSize) ((NativeIsland) enabled).root();
+    assertThat(enabledRoot.sourceCount()).isEqualTo(3);
+    assertThat(established).isExactlyInstanceOf(EvalUnary.class);
+    assertThat(((EvalUnary) established).arg).isExactlyInstanceOf(EvalBinary.class);
+  }
+
+  @Test
   void plansIdentifierAndComputedCheckedStringMapKeysSymmetrically() {
     assertDynamicMapPlanShape("input.numbersByName[key]", NativeStringIdent.class);
     assertDynamicMapPlanShape("input.numbersByName[input.lookupKey]", NativeStringAttr.class);

@@ -35,6 +35,8 @@ import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
+import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +55,7 @@ import org.projectnessie.cel.common.types.ref.Val;
  * plans do not notice an error that both have.
  */
 class AggregateResultsTest {
+  private static final Type LISTS = newListType(newListType(Int));
   private static final Type MESSAGE = newObjectType(TestAllTypes.getDescriptor().getFullName());
 
   static Stream<Arguments> protobufMaps() {
@@ -191,6 +194,36 @@ class AggregateResultsTest {
             "lm",
             newListType(newMapType(String, Int)));
     assertResult(exact, types, expression, input, expected);
+  }
+
+  static Stream<Arguments> concatenatedLists() {
+    Object[] array = {List.of(1L, 2L), List.of(3L, 4L)};
+    Collection<Object> collection = new ArrayDeque<>(List.of(array));
+    long[] unsigned = {1, 2, 3};
+    return Stream.of(
+        arguments("(ll + ll)[1] == [3, 4]", Map.of("ll", array), true),
+        arguments("(ll + ll)[1] == [3, 4]", Map.of("ll", collection), true),
+        arguments("(ll + ll)[2] == [1, 2]", Map.of("ll", array), true),
+        arguments("(ll + ll)[3] == [3, 4]", Map.of("ll", collection), true),
+        arguments("(lm + lm).exists(q, q.a == 2)", Map.of("lm", List.of(Map.of("a", 2L))), true),
+        arguments("u in (lu + lu)", Map.of("lu", unsigned, "u", ULong.valueOf(9L)), false),
+        arguments("u in (lu + lu)", Map.of("lu", unsigned, "u", ULong.valueOf(3L)), true));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void concatenatedLists(String expression, Map<String, Object> input, Object expected) {
+    Map<String, Type> types =
+        Map.of(
+            "u",
+            Uint,
+            "lu",
+            newListType(Uint),
+            "ll",
+            LISTS,
+            "lm",
+            newListType(newMapType(String, Int)));
+    assertResult(true, types, expression, input, expected);
   }
 
   /** {@code expected} is the result, or a part of the message of the expected error. */

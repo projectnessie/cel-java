@@ -71,6 +71,15 @@ interface NativeListTraversalPlan {
   static NativeListTraversalPlan singleSource(NativeListSourceCapability source) {
     return new NativeSingleListTraversalPlan(source);
   }
+
+  /**
+   * Returns a traversal plan for every exact leaf in {@code concat}, or {@code null} when the tree
+   * cannot be flattened to exact sources.
+   */
+  static NativeListTraversalPlan concat(NativeListConcat concat) {
+    NativeListSourceCapability[] sources = NativeListConcatKernel.collectSources(concat);
+    return sources != null ? new NativeConcatListTraversalPlan(sources) : null;
+  }
 }
 
 interface NativeResolvedListTraversal {
@@ -111,6 +120,32 @@ record NativeResolvedSingleListTraversal(NativeListSourceCapability source, Obje
   public boolean traverse(
       NativeScalarKind elementKind, NativeLoopBinding binding, NativeScalarLoopConsumer consumer) {
     return NativeListSources.traverseResolved(source, raw, elementKind, binding, consumer);
+  }
+}
+
+record NativeConcatListTraversalPlan(NativeListSourceCapability[] sources)
+    implements NativeListTraversalPlan {
+  NativeConcatListTraversalPlan {
+    requireNonNull(sources, "sources");
+    if (sources.length < 2) {
+      throw new IllegalArgumentException("concat traversal requires at least two sources");
+    }
+    sources = sources.clone();
+  }
+
+  @Override
+  public NativeListSourceCapability[] sources() {
+    return sources.clone();
+  }
+
+  @Override
+  public NativeResolvedListTraversal resolve(Activation activation) {
+    return NativeListConcatKernel.resolveTraversal(sources, activation);
+  }
+
+  @Override
+  public int sourceCount() {
+    return sources.length;
   }
 }
 

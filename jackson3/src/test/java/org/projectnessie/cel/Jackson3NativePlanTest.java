@@ -494,6 +494,69 @@ class Jackson3NativePlanTest {
   }
 
   @Test
+  void repeatedExactListFieldsSupportNativeConcatSizeAndIndex() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(AggregateInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(AggregateInput.class.getName()))));
+
+    for (var evaluation :
+        Map.of(
+                "size(input.numbers + input.numbers + input.numbers)", 6L,
+                "(input.numbers + input.numbers + input.numbers)[4]", 1L)
+            .entrySet()) {
+      String expression = evaluation.getKey();
+      Ast ast = compile(env, expression);
+      Prog enabled = (Prog) env.program(ast);
+      Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      AggregateInput enabledInput = aggregateInput();
+      AggregateInput disabledInput = aggregateInput();
+
+      assertThat(enabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isEqualTo("NativeIsland");
+      assertThat(disabled.interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isNotEqualTo("NativeIsland");
+      Val enabledResult = enabled.eval(Map.of("input", enabledInput)).getVal();
+      Val disabledResult = disabled.eval(Map.of("input", disabledInput)).getVal();
+      assertEquivalent(enabledResult, disabledResult);
+      assertThat(enabledResult.intValue()).as(expression).isEqualTo(evaluation.getValue());
+      assertThat(enabledInput.numbersReadCount()).as(expression).isEqualTo(3);
+      assertThat(disabledInput.numbersReadCount()).as(expression).isEqualTo(3);
+    }
+  }
+
+  @Test
+  void repeatedExactNonScalarListFieldsSupportNativeConcatSize() {
+    TypeRegistry registry = Jackson3Registry.newExactAggregateRegistry();
+    Env env =
+        newEnv(
+            customTypeAdapter(registry),
+            customTypeProvider(registry),
+            types(NestedAggregateInput.class),
+            declarations(
+                Decls.newVar("input", Decls.newObjectType(NestedAggregateInput.class.getName()))));
+    Ast ast = compile(env, "size(input.entries + input.entries + input.entries)");
+    Prog enabled = (Prog) env.program(ast);
+    Prog disabled = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+    NestedAggregateInput enabledInput = nestedAggregateInput();
+    NestedAggregateInput disabledInput = nestedAggregateInput();
+
+    assertThat(enabled.interpretable.getClass().getSimpleName()).isEqualTo("NativeIsland");
+    assertThat(disabled.interpretable.getClass().getSimpleName()).isNotEqualTo("NativeIsland");
+    Val enabledResult = enabled.eval(Map.of("input", enabledInput)).getVal();
+    assertEquivalent(enabledResult, disabled.eval(Map.of("input", disabledInput)).getVal());
+    assertThat(enabledResult.intValue()).isEqualTo(6L);
+    assertThat(enabledInput.entriesReadCount()).isEqualTo(3);
+    assertThat(disabledInput.entriesReadCount()).isEqualTo(3);
+  }
+
+  @Test
   void nullAggregatePropertiesReadAsNullInEveryRegistryAndPlan() {
     for (TypeRegistry registry :
         List.of(Jackson3Registry.newRegistry(), Jackson3Registry.newExactAggregateRegistry())) {
@@ -694,6 +757,10 @@ class Jackson3NativePlanTest {
         Optional.of(List.of(5L, 6L)));
   }
 
+  private static NestedAggregateInput nestedAggregateInput() {
+    return new NestedAggregateInput(List.of(Map.of("value", 1L), Map.of("value", 2L)));
+  }
+
   private static List<ObservedAddress> observedAddresses(List<String> events) {
     return observedAddresses(events, true);
   }
@@ -873,6 +940,25 @@ class Jackson3NativePlanTest {
 
     int optionalNumbersReadCount() {
       return optionalNumbersReadCount;
+    }
+  }
+
+  @SuppressWarnings("unused")
+  public static final class NestedAggregateInput {
+    private final List<Map<String, Long>> entries;
+    private int entriesReadCount;
+
+    public NestedAggregateInput(List<Map<String, Long>> entries) {
+      this.entries = entries;
+    }
+
+    public List<Map<String, Long>> getEntries() {
+      entriesReadCount++;
+      return entries;
+    }
+
+    int entriesReadCount() {
+      return entriesReadCount;
     }
   }
 
