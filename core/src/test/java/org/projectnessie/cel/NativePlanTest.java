@@ -1229,6 +1229,7 @@ class NativePlanTest {
     assertCurrentPlan(unchecked);
   }
 
+  @SuppressWarnings("resource")
   @Test
   void immutablePlanCanBeEvaluatedConcurrently() throws Exception {
     Prog program = (Prog) env.program(compile("(x + 1) * (y - 2)"));

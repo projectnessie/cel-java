@@ -42,6 +42,7 @@ import com.google.api.expr.v1alpha1.Type;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -294,7 +295,7 @@ final class AttrFactory implements AttributeFactory {
    * rules.
    */
   @Override
-  public NamespacedAttribute absoluteAttribute(long id, String... names) {
+  public AbsoluteAttribute absoluteAttribute(long id, String... names) {
     return new AbsoluteAttribute(id, names, new ArrayList<>(), adapter, provider, this);
   }
 
@@ -314,12 +315,24 @@ final class AttrFactory implements AttributeFactory {
    */
   @Override
   public Attribute maybeAttribute(long id, String name) {
+    return maybeAttribute(id, name, container, adapter, provider, this);
+  }
+
+  /** Creates a maybe attribute whose attributes come from the given factory. */
+  static Attribute maybeAttribute(
+      long id,
+      String name,
+      Container container,
+      TypeAdapter adapter,
+      TypeProvider provider,
+      AttributeFactory factory) {
     List<NamespacedAttribute> attrs = new ArrayList<>();
+    // The leading dot must stay, because it also bypasses comprehension variables.
     attrs.add(
         name.startsWith(".")
-            ? absoluteAttribute(id, name)
-            : absoluteAttribute(id, container.resolveCandidateNames(name)));
-    return new MaybeAttribute(id, attrs, adapter, provider, this);
+            ? factory.absoluteAttribute(id, name)
+            : factory.absoluteAttribute(id, container.resolveCandidateNames(name)));
+    return new MaybeAttribute(id, attrs, adapter, provider, factory);
   }
 
   /** RelativeAttribute refers to an expression and an optional qualifier path. */
@@ -383,6 +396,11 @@ record AbsoluteAttribute(
     this.adapter = Objects.requireNonNull(adapter);
     this.provider = Objects.requireNonNull(provider);
     this.fac = Objects.requireNonNull(fac);
+  }
+
+  /** Returns the same variable with other qualifiers. */
+  AbsoluteAttribute withQualifiers(List<Qualifier> newQualifiers) {
+    return new AbsoluteAttribute(id, namespaceNames, newQualifiers, adapter, provider, fac);
   }
 
   /** ID implements the Attribute interface method. */
@@ -465,12 +483,12 @@ record AbsoluteAttribute(
     for (String nm : namespaceNames) {
       // If the variable is found, process it. Otherwise, wait until the checks to
       // determine whether the type is unknown before returning.
-      Object obj = vars.resolve(nm);
+      Object obj = VarActivation.resolveVariable(vars, nm);
       if (Activation.ABSENT != obj) {
         return resolveQualifiers(vars, obj);
       }
       // Attempt to resolve the qualified type name if the name is not a variable identifier.
-      Val typ = provider.findIdent(nm);
+      Val typ = provider.findIdent(nm.startsWith(".") ? nm.substring(1) : nm);
       if (typ != null) {
         if (qualifiers.isEmpty()) {
           return typ;
@@ -708,8 +726,14 @@ record MaybeAttribute(
   @Override
   public Object resolve(Activation vars) {
     for (NamespacedAttribute attr : attrs) {
-      if (attr instanceof AbsoluteAttribute) {
-        Object result = ((AbsoluteAttribute) attr).tryResolveCurrentVar(vars);
+      AbsoluteAttribute absolute = null;
+      if (attr instanceof AbsoluteAttribute absoluteAttribute) {
+        absolute = absoluteAttribute;
+      } else if (attr instanceof AttributePattern.AttributeMatcher matcher) {
+        absolute = matcher.attribute();
+      }
+      if (absolute != null) {
+        Object result = absolute.tryResolveCurrentVar(vars);
         if (result != null) {
           return result;
         }
@@ -793,9 +817,6 @@ record RelativeAttribute(
     Object obj = v;
     for (int i = 0; i < qualifiers.size(); i++) {
       Qualifier qual = qualifiers.get(i);
-      if (obj == null) {
-        throw noSuchAttributeException(this);
-      }
       if (i == qualifiers.size() - 1 && qual instanceof ValQualifier) {
         obj = ((ValQualifier) qual).qualifyToVal(vars, obj);
       } else {
@@ -804,9 +825,10 @@ record RelativeAttribute(
       if (obj instanceof Err) {
         return obj;
       }
-    }
-    if (obj == null) {
-      throw noSuchAttributeException(this);
+      // Host objects, lists, and maps can hold Java null, which is a CEL null value.
+      if (obj == null) {
+        obj = NullValue;
+      }
     }
     return obj;
   }
@@ -1307,6 +1329,9 @@ final class HostMaps {
    */
   @SuppressWarnings("rawtypes")
   static Object get(Map m, Object key) {
+    if (m instanceof IdentityHashMap<?, ?> identityMap) {
+      return findEqual(identityMap, key);
+    }
     try {
       Object value = m.get(key);
       return value != null || m.containsKey(key) ? value : ABSENT;
@@ -1314,6 +1339,16 @@ final class HostMaps {
       // A sorted or otherwise restricted map rejects keys it cannot contain.
       return ABSENT;
     }
+  }
+
+  /** Finds an equal key in a map that compares its keys by identity, in contrast to CEL. */
+  static Object findEqual(IdentityHashMap<?, ?> map, Object key) {
+    for (Map.Entry<?, ?> entry : map.entrySet()) {
+      if (key.equals(entry.getKey())) {
+        return entry.getValue();
+      }
+    }
+    return ABSENT;
   }
 
   /**
@@ -1445,8 +1480,3 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
         + '}';
   }
 }
-
-/**
- * Exact aggregate field qualifier that deliberately retains the raw host value for a checked
- * aggregate source node.
- */

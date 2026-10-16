@@ -39,6 +39,16 @@ final class NativeIsland implements Interpretable, Coster {
     this.adapter = requireNonNull(adapter, "adapter");
   }
 
+  /**
+   * Returns {@code root} for consumers that evaluate CEL values: the established attribute for a
+   * plain native read, which avoids converting through the native value, otherwise an island.
+   */
+  static Interpretable established(Interpretable root, TypeAdapter adapter) {
+    return root instanceof NativePlainAttr read
+        ? read.established()
+        : new NativeIsland(root, adapter);
+  }
+
   static boolean supports(Interpretable interpretable) {
     return interpretable instanceof NativeIntCapability
         || interpretable instanceof NativeUintCapability

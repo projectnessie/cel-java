@@ -144,7 +144,9 @@ final class Planner implements InterpretablePlanner {
                         "unsupported expr of kind %s: '%s'", expr.getExprKindCase(), expr));
           };
       if (root) {
-        result = asEstablished(result);
+        // The root keeps the island even for a plain read, so the program root has the checked
+        // expression's id.
+        result = asEstablished(result, true);
       }
       return decorate(expr, result);
     } finally {
@@ -392,9 +394,10 @@ final class Planner implements InterpretablePlanner {
 
   private Interpretable specializeScalarSelector(
       Expr expr, Type operandType, FieldType fieldType, InterpretableAttribute attribute) {
-    if (!nativeScalarPlanning()
-        || operandType == null
-        || !isCheckedVariable(expr.getSelectExpr().getOperand())) {
+    if (!nativeScalarPlanning() || operandType == null) {
+      return attribute;
+    }
+    if (topLevelReference(expr.getSelectExpr().getOperand()) == null) {
       return attribute;
     }
     boolean exactMap = exactStringMapResult(expr, operandType);
@@ -966,8 +969,8 @@ final class Planner implements InterpretablePlanner {
 
     Interpretable establishedCond = asEstablished(cond);
     Call call = expr.getCallExpr();
-    Attribute tAttr = conditionalBranchAttribute(hostMapOperand(call.getArgs(1), t));
-    Attribute fAttr = conditionalBranchAttribute(hostMapOperand(call.getArgs(2), f));
+    Attribute tAttr = conditionalBranchAttribute(attributeOperand(call.getArgs(1), t));
+    Attribute fAttr = conditionalBranchAttribute(attributeOperand(call.getArgs(2), f));
 
     Attribute attribute =
         attrFactory.conditionalAttribute(expr.getId(), establishedCond, tAttr, fAttr);
@@ -1009,15 +1012,24 @@ final class Planner implements InterpretablePlanner {
   }
 
   /**
-   * Like a field selection, a conditional branch of a checked map variable reads the variable as an
-   * attribute, so qualifiers look up the host map directly instead of adapting all of it. A custom
-   * adapter may adapt the whole map differently, so the host map is used only with a standard one.
+   * Like a field selection, an index into or a conditional branch of a checked map variable reads
+   * the variable as an attribute, so qualifiers look up the host map directly instead of adapting
+   * all of it. A custom adapter may adapt the whole map differently, so the host map is used only
+   * with a standard one.
+   *
+   * <p>With partial evaluation, every variable is read as an attribute. An identifier is unknown if
+   * any pattern names the variable, even if the pattern is for another element.
    */
-  private Interpretable hostMapOperand(Expr operandExpr, Interpretable planned) {
+  private Interpretable attributeOperand(Expr operandExpr, Interpretable planned) {
     Type type = typeMap.get(operandExpr.getId());
+    if (partialEval()
+        && planned.getClass() == EvalIdent.class
+        && topLevelReference(operandExpr) != null) {
+      return planSelectOperand(operandExpr);
+    }
     return planned.getClass() == EvalIdent.class
             && adapter instanceof StandardScalarTypeAdapter
-            && isCheckedVariable(operandExpr)
+            && topLevelReference(operandExpr) != null
             && type != null
             && type.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE
         ? planSelectOperand(operandExpr)
@@ -1059,20 +1071,13 @@ final class Planner implements InterpretablePlanner {
   Interpretable planCallIndex(Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
     Call call = expr.getCallExpr();
     Expr operandExpr = call.hasTarget() ? call.getTarget() : call.getArgs(0);
-    // Like a field selection, an index into a checked variable reads the variable as an attribute,
-    // so the qualifier uses the host value directly instead of adapting all of it first.
-    Interpretable op =
-        args[0] instanceof EvalIdent
-                && isCheckedVariable(operandExpr)
-                && adapter instanceof StandardScalarTypeAdapter
-            ? planSelectOperand(operandExpr)
-            : asEstablished(args[0]);
+    Type opType = typeMap.get(operandExpr.getId());
+    Interpretable op = asEstablished(attributeOperand(operandExpr, args[0]));
     Interpretable ind = args[1];
     InterpretableAttribute opAttr = relativeAttr(op.id(), op);
     if (opAttr == null) {
       return null;
     }
-    Type opType = typeMap.get(operandExpr.getId());
     if (ind instanceof InterpretableConst indConst) {
       Qualifier qual = attrFactory.newQualifier(opType, expr.getId(), indConst.value());
       if (qual == null) {
@@ -1080,8 +1085,8 @@ final class Planner implements InterpretablePlanner {
       }
       opAttr.addQualifier(qual);
       if (resolvedFunction.nativeDescriptor() != null
-          && isCheckedVariable(operandExpr)
           && resolvedFunction.overloadId.equals(Overloads.IndexMap)
+          && topLevelReference(operandExpr) != null
           && exactStringMapResult(expr, opType)) {
         return specializeScalarAttribute(expr, opAttr);
       }
@@ -1095,7 +1100,7 @@ final class Planner implements InterpretablePlanner {
       opAttr.addQualifier(qual);
       return opAttr;
     }
-    InterpretableAttribute indQual = relativeAttr(expr.getId(), ind);
+    InterpretableAttribute indQual = relativeAttr(expr.getId(), asEstablished(ind));
     if (indQual == null) {
       return null;
     }
@@ -1131,16 +1136,18 @@ final class Planner implements InterpretablePlanner {
     return attrFactory instanceof AttributePattern.PartialAttributeFactory;
   }
 
-  private boolean isCheckedVariable(Expr expression) {
+  private Reference topLevelReference(Expr expression) {
     if (expression.getExprKindCase() != Expr.ExprKindCase.IDENT_EXPR) {
-      return false;
+      return null;
     }
     Reference reference = refMap.get(expression.getId());
+    if (reference == null || reference.getValue() != Reference.getDefaultInstance().getValue()) {
+      return null;
+    }
     Type checkedType = typeMap.get(expression.getId());
-    return reference != null
-        && reference.getValue() == Reference.getDefaultInstance().getValue()
-        && checkedType != null
-        && checkedType.getType() == Type.getDefaultInstance();
+    return checkedType != null && checkedType.getType() == Type.getDefaultInstance()
+        ? reference
+        : null;
   }
 
   private boolean exactStringMapResult(Expr expr, Type operandType) {
@@ -1485,14 +1492,19 @@ final class Planner implements InterpretablePlanner {
   }
 
   private Interpretable asEstablished(Interpretable argument) {
-    // Native constants already hold their CEL value, and plain variable and field reads return the
-    // resolved value as is; wrapping them would unwrap and re-adapt the value on each eval.
+    return asEstablished(argument, false);
+  }
+
+  private Interpretable asEstablished(Interpretable argument, boolean root) {
+    // Native constants already hold their CEL value, and variable reads return the resolved value
+    // as is; wrapping them would unwrap and re-adapt the value on each eval.
     if (policy.nativeSpecializationPermitted()
         && NativeIsland.supports(argument)
         && !(argument instanceof InterpretableConst)
-        && !(argument instanceof EvalIdent)
-        && !(argument instanceof NativeScalarAttr)) {
-      return new NativeIsland(argument, adapter);
+        && !(argument instanceof EvalIdent)) {
+      return root
+          ? new NativeIsland(argument, adapter)
+          : NativeIsland.established(argument, adapter);
     }
     return argument;
   }

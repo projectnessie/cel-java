@@ -20,6 +20,7 @@ import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
+import static org.projectnessie.cel.common.types.NullT.NullValue;
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 import static org.projectnessie.cel.interpreter.Interpretable.calExhaustiveBinaryOpsCost;
@@ -136,14 +137,7 @@ final class EvalWatchAttr implements Coster, InterpretableAttribute, Attribute {
    */
   @Override
   public Attribute addQualifier(AttributeFactory.Qualifier q) {
-    if (q instanceof ConstantQualifierEquator cq) {
-      q = new EvalWatchConstQualEquat(cq, observer, attr.adapter());
-    } else if (q instanceof ConstantQualifier cq) {
-      q = new EvalWatchConstQual(cq, observer, attr.adapter());
-    } else {
-      q = new EvalWatchQual(q, observer, attr.adapter());
-    }
-    attr.addQualifier(q);
+    attr.addQualifier(AbstractEvalWatch.watch(q, observer, attr.adapter()));
     return this;
   }
 
@@ -200,17 +194,26 @@ abstract class AbstractEvalWatch<T extends Qualifier> extends AbstractEval
     this.adapter = Objects.requireNonNull(adapter);
   }
 
+  /** Wraps a qualifier in a watcher that keeps the interfaces used to match unknown patterns. */
+  static Qualifier watch(Qualifier q, EvalObserver observer, TypeAdapter adapter) {
+    if (q instanceof ConstantQualifierEquator cq) {
+      return new EvalWatchConstQualEquat(cq, observer, adapter);
+    }
+    if (q instanceof ConstantQualifier cq) {
+      return new EvalWatchConstQual(cq, observer, adapter);
+    }
+    if (q instanceof Attribute attr) {
+      return new EvalWatchAttrQual(attr, observer, adapter);
+    }
+    return new EvalWatchQual(q, observer, adapter);
+  }
+
   /** Qualify observes the qualification of a object via a value computed at runtime. */
   @Override
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     Object out = delegate.qualify(vars, obj);
-    Val val;
-    if (out != null) {
-      val = adapter.nativeToValue(out);
-    } else {
-      val = newErr(String.format("qualify failed, vars=%s, obj=%s", vars, obj));
-    }
-    observer.observe(id(), val);
+    // A missing element is an error, so a Java null is a CEL null element.
+    observer.observe(id(), out != null ? adapter.nativeToValue(out) : NullValue);
     return out;
   }
 
@@ -271,6 +274,38 @@ final class EvalWatchConstQual extends AbstractEvalWatch<ConstantQualifier>
   @Override
   public String toString() {
     return "EvalWatchConstQual{" + delegate + '}';
+  }
+}
+
+/** Watches a key that is an attribute. It remains an attribute, so that patterns can match it. */
+final class EvalWatchAttrQual extends AbstractEvalWatch<Attribute> implements Attribute {
+  EvalWatchAttrQual(Attribute delegate, EvalObserver observer, TypeAdapter adapter) {
+    super(delegate, observer, adapter);
+  }
+
+  /** Watches the constant qualifier that replaces this key after it has been resolved. */
+  Qualifier watchResolved(Qualifier constant) {
+    return watch(constant, observer, adapter);
+  }
+
+  @Override
+  public Attribute addQualifier(Qualifier q) {
+    return delegate.addQualifier(q);
+  }
+
+  @Override
+  public Object resolve(Activation activation) {
+    return delegate.resolve(activation);
+  }
+
+  @Override
+  public Val eval(Activation activation) {
+    throw new UnsupportedOperationException("WTF?");
+  }
+
+  @Override
+  public String toString() {
+    return "EvalWatchAttrQual{" + delegate + '}';
   }
 }
 

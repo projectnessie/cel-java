@@ -45,7 +45,23 @@ abstract class NativeScalarAttr extends EvalAttr {
   }
 }
 
-class NativeIntAttr extends NativeScalarAttr implements NativeIntCapability {
+/**
+ * Native read of a checked scalar variable or field. Its inherited {@link #eval(Activation)} is the
+ * established attribute evaluation, so a consumer without native support uses that directly instead
+ * of a {@link NativeIsland}.
+ */
+abstract class NativePlainAttr extends NativeScalarAttr {
+  NativePlainAttr(long id, TypeAdapter adapter, Attribute attribute) {
+    super(id, adapter, attribute);
+  }
+
+  /** The established node for this read, as planned without native evaluation. */
+  final Interpretable established() {
+    return new EvalAttr(adapter, attr);
+  }
+}
+
+class NativeIntAttr extends NativePlainAttr implements NativeIntCapability {
   NativeIntAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }
@@ -56,7 +72,7 @@ class NativeIntAttr extends NativeScalarAttr implements NativeIntCapability {
   }
 }
 
-final class NativeUintAttr extends NativeScalarAttr implements NativeUintCapability {
+final class NativeUintAttr extends NativePlainAttr implements NativeUintCapability {
   NativeUintAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }
@@ -67,7 +83,7 @@ final class NativeUintAttr extends NativeScalarAttr implements NativeUintCapabil
   }
 }
 
-final class NativeBooleanAttr extends NativeScalarAttr implements NativeBooleanCapability {
+final class NativeBooleanAttr extends NativePlainAttr implements NativeBooleanCapability {
   NativeBooleanAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }
@@ -78,7 +94,7 @@ final class NativeBooleanAttr extends NativeScalarAttr implements NativeBooleanC
   }
 }
 
-final class NativeDoubleAttr extends NativeScalarAttr implements NativeDoubleCapability {
+final class NativeDoubleAttr extends NativePlainAttr implements NativeDoubleCapability {
   NativeDoubleAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }
@@ -89,7 +105,7 @@ final class NativeDoubleAttr extends NativeScalarAttr implements NativeDoubleCap
   }
 }
 
-final class NativeStringAttr extends NativeScalarAttr implements NativeStringCapability {
+final class NativeStringAttr extends NativePlainAttr implements NativeStringCapability {
   NativeStringAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }
@@ -100,7 +116,7 @@ final class NativeStringAttr extends NativeScalarAttr implements NativeStringCap
   }
 }
 
-final class NativeNullAttr extends NativeScalarAttr implements NativeNullCapability {
+final class NativeNullAttr extends NativePlainAttr implements NativeNullCapability {
   NativeNullAttr(long id, TypeAdapter adapter, Attribute attribute) {
     super(id, adapter, attribute);
   }

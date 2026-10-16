@@ -106,7 +106,8 @@ class EvalIdent extends AbstractEval implements Coster {
   }
 
   protected final Object resolveRaw(Activation ctx) {
-    if (partialEval && ctx instanceof PartialActivation partialActivation) {
+    PartialActivation partialActivation = partialEval ? PartialActivations.find(ctx, name) : null;
+    if (partialActivation != null) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -116,7 +117,7 @@ class EvalIdent extends AbstractEval implements Coster {
 
     Object value;
     try {
-      value = ctx.resolve(name);
+      value = VarActivation.resolveVariable(ctx, name);
     } catch (Exception failure) {
       return errorOf(failure);
     }
@@ -149,7 +150,6 @@ class EvalIdent extends AbstractEval implements Coster {
   }
 }
 
-/** Checked aggregate identifier whose ordinary evaluation uses exact checked materialization. */
 class EvalConst extends AbstractEval implements InterpretableConst, Coster {
   private final Val val;
 

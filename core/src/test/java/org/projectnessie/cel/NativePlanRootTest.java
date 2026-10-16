@@ -465,6 +465,38 @@ class NativePlanRootTest {
   }
 
   @Test
+  void nativeFieldReadsUseTheEstablishedAttributeUnderNonNativeConsumers() {
+    Env env =
+        newEnv(
+            declarations(
+                newVar("x", Int),
+                newVar("m", Decls.newMapType(Decls.String, Int)),
+                newFunction("opaque", newOverload("opaque_int", List.of(Int), Int))));
+    Overload opaque = Overload.unary("opaque_int", value -> value);
+    List<Map<String, Object>> inputs =
+        List.of(
+            Map.of("x", 41L, "m", Map.of("answer", 41L)),
+            Map.of("x", 41L, "m", Map.of("other", 41L)),
+            Map.of("x", 41L, "m", Map.of("answer", "not an int")));
+
+    for (String expression : List.of("opaque(m.answer)", "opaque(m.answer + 1)")) {
+      Ast ast = compile(env, expression);
+      Prog integrated = (Prog) env.program(ast, functions(opaque));
+      Prog established =
+          (Prog) env.program(ast, functions(opaque), evalOptions(OptDisableNativeEval));
+
+      // A field read is not converted through an island; a native computation still is.
+      Interpretable argument = ((InterpretableCall) integrated.interpretable).args()[0];
+      assertThat(argument.getClass().getSimpleName())
+          .as(expression)
+          .isEqualTo(expression.contains("+") ? "NativeIsland" : "EvalAttr");
+      for (Map<String, Object> input : inputs) {
+        assertEquivalent(integrated.eval(input).getVal(), established.eval(input).getVal());
+      }
+    }
+  }
+
+  @Test
   void customDecoratorsDisableNativePlanningBeforeAnyNodeIsBuilt() {
     Env env = env(DefaultTypeAdapter.Instance);
     Ast ast = compile(env, "x + 1");

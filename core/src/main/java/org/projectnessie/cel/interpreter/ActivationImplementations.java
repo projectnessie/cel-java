@@ -110,24 +110,11 @@ final class FunctionActivation implements Activation {
 }
 
 /** Activation which resolves against its child before its parent. */
-final class HierarchicalActivation implements Activation {
-  private final Activation parent;
-  private final Activation child;
-
-  HierarchicalActivation(Activation parent, Activation child) {
-    this.parent = parent;
-    this.child = child;
-  }
-
-  @Override
-  public Activation parent() {
-    return parent;
-  }
-
+record HierarchicalActivation(Activation parent, Activation child) implements Activation {
   @Override
   public Object resolve(String name) {
     if (name.startsWith(".")) {
-      return parent.resolve(name.substring(1));
+      name = name.substring(1);
     }
     var resolvedName = child.resolve(name);
     if (ABSENT != resolvedName) {
@@ -142,6 +129,7 @@ final class HierarchicalActivation implements Activation {
     return ResolvedValue.mapTo(resolve(name));
   }
 
+  @SuppressWarnings("NullableProblems")
   @Override
   public String toString() {
     return "HierarchicalActivation{" + "parent=" + parent + ", child=" + child + '}';
@@ -210,12 +198,32 @@ final class VarActivation implements Activation {
   @Override
   public Object resolve(String name) {
     if (name.startsWith(".")) {
-      return parent.resolve(name.substring(1));
+      return resolveAbsolute(parent, name);
     }
     if (name.equals(this.name)) {
       return val;
     }
     return parent.resolve(name);
+  }
+
+  /**
+   * Resolves the name of a variable reference. The evaluation input never gets a name with a
+   * leading dot, so applications don't have to handle it in their activations.
+   */
+  static Object resolveVariable(Activation activation, String name) {
+    return name.startsWith(".") ? resolveAbsolute(activation, name) : activation.resolve(name);
+  }
+
+  /**
+   * Resolves a name with a leading dot in the root scope, bypassing every enclosing comprehension
+   * scope.
+   */
+  static Object resolveAbsolute(Activation activation, String name) {
+    Activation root = activation;
+    while (root instanceof VarActivation) {
+      root = root.parent();
+    }
+    return root.resolve(name.substring(1));
   }
 
   @SuppressWarnings("removal")

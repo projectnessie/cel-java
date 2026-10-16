@@ -17,14 +17,11 @@ package org.projectnessie.cel.interpreter;
 
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
-import static org.projectnessie.cel.interpreter.AttributeFactory.newAttributeFactory;
 
 import com.google.api.expr.v1alpha1.Type;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.agrona.collections.IntHashSet;
-import org.agrona.collections.IntHashSet.IntIterator;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
@@ -117,7 +114,10 @@ public final class AttributePattern {
    * qualified variable name.
    */
   public boolean variableMatches(String variable) {
-    return this.variable.equals(variable);
+    // A leading dot only says how the name is looked up.
+    return variable.startsWith(".")
+        ? variable.length() == this.variable.length() + 1 && variable.endsWith(this.variable)
+        : this.variable.equals(variable);
   }
 
   /**
@@ -203,19 +203,17 @@ public final class AttributePattern {
    */
   public static AttributeFactory newPartialAttributeFactory(
       Container container, TypeAdapter adapter, TypeProvider provider) {
-    AttributeFactory fac = newAttributeFactory(container, adapter, provider);
-    return new PartialAttributeFactory(fac, container, adapter, provider);
+    return new PartialAttributeFactory(container, adapter, provider);
   }
 
   static final class PartialAttributeFactory implements AttributeFactory {
-    private final AttributeFactory fac;
+    private final AttrFactory fac;
     private final Container container;
     private final TypeAdapter adapter;
     private final TypeProvider provider;
 
-    PartialAttributeFactory(
-        AttributeFactory fac, Container container, TypeAdapter adapter, TypeProvider provider) {
-      this.fac = fac;
+    PartialAttributeFactory(Container container, TypeAdapter adapter, TypeProvider provider) {
+      this.fac = new AttrFactory(container, adapter, provider);
       this.container = container;
       this.adapter = adapter;
       this.provider = provider;
@@ -243,7 +241,7 @@ public final class AttributePattern {
      */
     @Override
     public NamespacedAttribute absoluteAttribute(long id, String... names) {
-      NamespacedAttribute attr = fac.absoluteAttribute(id, names);
+      AbsoluteAttribute attr = fac.absoluteAttribute(id, names);
       return new AttributeMatcher(this, attr, new ArrayList<>());
     }
 
@@ -254,15 +252,12 @@ public final class AttributePattern {
      */
     @Override
     public Attribute maybeAttribute(long id, String name) {
-      List<NamespacedAttribute> attrs = new ArrayList<>();
-      attrs.add(absoluteAttribute(id, container.resolveCandidateNames(name)));
-      return new MaybeAttribute(id, attrs, adapter, provider, this);
+      return AttrFactory.maybeAttribute(id, name, container, adapter, provider, this);
     }
 
     /**
-     * matchesUnknownPatterns returns true if the variable names and qualifiers for a given
-     * Attribute value match any of the ActivationPattern objects in the set of unknown activation
-     * patterns on the given PartialActivation.
+     * matchesUnknownPatterns returns an unknown value if the qualifiers of an attribute match any
+     * of the unknown patterns for its variable, and {@code null} otherwise.
      *
      * <p>For example, in the expression `a.b`, the Attribute is composed of variable `a`, with
      * string qualifier `b`. When a PartialActivation is supplied, it indicates that some or all of
@@ -284,51 +279,13 @@ public final class AttributePattern {
      * Unknown.
      */
     Object matchesUnknownPatterns(
-        PartialActivation vars, long attrID, String[] variableNames, List<Qualifier> qualifiers) {
-      AttributePattern[] patterns = vars.unknownAttributePatterns();
-      IntHashSet candidateIndices = new IntHashSet();
-      for (String variable : variableNames) {
-        for (int i = 0; i < patterns.length; i++) {
-          AttributePattern pat = patterns[i];
-          if (pat.variableMatches(variable)) {
-            candidateIndices.add(i);
-          }
-        }
-      }
-      // Determine whether to return early if there are no candidate unknown patterns.
-      if (candidateIndices.isEmpty()) {
-        return null;
-      }
-      // Determine whether to return early if there are no qualifiers.
-      if (qualifiers.isEmpty()) {
-        return unknownOf(attrID);
-      }
-      // Resolve the attribute qualifiers into a static set. This prevents more dynamic
-      // Attribute resolutions than necessary when there are multiple unknown patterns
-      // that traverse the same Attribute-based qualifier field.
-      Qualifier[] newQuals = new Qualifier[qualifiers.size()];
-      for (int i = 0; i < qualifiers.size(); i++) {
-        Qualifier qual = qualifiers.get(i);
-        if (qual instanceof Attribute) {
-          Object val = ((Attribute) qual).resolve(vars);
-          if (isUnknown(val)) {
-            return val;
-          }
-          // If this resolution behavior ever changes, new implementations of the
-          // qualifierValueEquator may be required to handle proper resolution.
-          qual = fac.newQualifier(null, qual.id(), val);
-        }
-        newQuals[i] = qual;
-      }
-      // Determine whether any of the unknown patterns match.
-      for (IntIterator patIter = candidateIndices.iterator(); patIter.hasNext(); ) {
-        int patIdx = patIter.nextValue();
-        AttributePattern pat = patterns[patIdx];
+        List<AttributePattern> patterns, long attrID, List<Qualifier> qualifiers) {
+      for (AttributePattern pat : patterns) {
         boolean isUnk = true;
         long matchExprID = attrID;
         List<AttributeQualifierPattern> qualPats = pat.qualifierPatterns();
-        for (int i = 0; i < newQuals.length; i++) {
-          Qualifier qual = newQuals[i];
+        for (int i = 0; i < qualifiers.size(); i++) {
+          Qualifier qual = qualifiers.get(i);
           if (i >= qualPats.size()) {
             break;
           }
@@ -348,6 +305,24 @@ public final class AttributePattern {
       }
       return null;
     }
+
+    /** Returns the unknown patterns that name one of the given variables. */
+    private static List<AttributePattern> patternsForVariable(
+        PartialActivation partial, String[] variableNames) {
+      List<AttributePattern> matching = List.of();
+      for (AttributePattern pattern : partial.unknownAttributePatterns()) {
+        for (String variable : variableNames) {
+          if (pattern.variableMatches(variable)) {
+            if (matching.isEmpty()) {
+              matching = new ArrayList<>();
+            }
+            matching.add(pattern);
+            break;
+          }
+        }
+      }
+      return matching;
+    }
   }
 
   /**
@@ -357,12 +332,12 @@ public final class AttributePattern {
    */
   static final class AttributeMatcher implements NamespacedAttribute {
 
-    private final NamespacedAttribute attr;
+    private final AbsoluteAttribute attr;
     private final PartialAttributeFactory fac;
     private final List<Qualifier> qualifiers;
 
     AttributeMatcher(
-        PartialAttributeFactory fac, NamespacedAttribute attr, List<Qualifier> qualifiers) {
+        PartialAttributeFactory fac, AbsoluteAttribute attr, List<Qualifier> qualifiers) {
       this.fac = fac;
       this.attr = attr;
       this.qualifiers = qualifiers;
@@ -371,6 +346,11 @@ public final class AttributePattern {
     @Override
     public long id() {
       return attr.id();
+    }
+
+    /** Returns the attribute without the unknown patterns. */
+    AbsoluteAttribute attribute() {
+      return attr;
     }
 
     @Override
@@ -417,14 +397,47 @@ public final class AttributePattern {
      */
     @Override
     public Object tryResolve(org.projectnessie.cel.interpreter.Activation vars) {
-      long id = attr.id();
-      if (vars instanceof PartialActivation partial) {
-        Object unk = fac.matchesUnknownPatterns(partial, id, candidateVariableNames(), qualifiers);
-        if (unk != null) {
-          return unk;
-        }
+      String[] names = candidateVariableNames();
+      PartialActivation partial = PartialActivations.find(vars, names);
+      if (partial == null) {
+        return attr.tryResolve(vars);
       }
-      return attr.tryResolve(vars);
+      List<AttributePattern> patterns = PartialAttributeFactory.patternsForVariable(partial, names);
+      if (patterns.isEmpty()) {
+        return attr.tryResolve(vars);
+      }
+      long id = attr.id();
+      if (qualifiers.isEmpty()) {
+        return unknownOf(id);
+      }
+
+      // Patterns match constant qualifiers only, so resolve the keys that are attributes. A key can
+      // refer to a comprehension variable, which the partial activation does not have.
+      List<Qualifier> resolvedQualifiers = new ArrayList<>(qualifiers.size());
+      boolean resolvedKey = false;
+      for (Qualifier qual : qualifiers) {
+        if (qual instanceof Attribute key) {
+          Object val = key.resolve(vars);
+          if (isUnknown(val)) {
+            return val;
+          }
+          // If this resolution behavior ever changes, new implementations of the
+          // qualifierValueEquator may be required to handle proper resolution.
+          Qualifier constant = fac.newQualifier(null, qual.id(), val);
+          qual = qual instanceof EvalWatchAttrQual watch ? watch.watchResolved(constant) : constant;
+          resolvedKey = true;
+        }
+        resolvedQualifiers.add(qual);
+      }
+      Object unk = fac.matchesUnknownPatterns(patterns, id, resolvedQualifiers);
+      if (unk != null) {
+        return unk;
+      }
+      if (!resolvedKey) {
+        return attr.tryResolve(vars);
+      }
+      // Do not resolve the keys again: with nested keys, the work would double at each level.
+      return attr.withQualifiers(resolvedQualifiers).tryResolve(vars);
     }
 
     /** Qualify is an implementation of the Qualifier interface method. */

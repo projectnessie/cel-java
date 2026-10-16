@@ -41,6 +41,7 @@ import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EnvOption.homogeneousAggregateLiterals;
 import static org.projectnessie.cel.EnvOption.macros;
 import static org.projectnessie.cel.EnvOption.types;
+import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
 import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
 import static org.projectnessie.cel.EvalOption.OptOptimize;
 import static org.projectnessie.cel.EvalOption.OptPartialEval;
@@ -72,6 +73,7 @@ import com.google.api.expr.v1alpha1.Expr.Ident;
 import com.google.api.expr.v1alpha1.ParsedExpr;
 import com.google.api.expr.v1alpha1.Type;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +81,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -107,6 +110,7 @@ import org.projectnessie.cel.common.types.traits.Mapper;
 import org.projectnessie.cel.common.types.traits.Trait;
 import org.projectnessie.cel.extension.OptionalLib;
 import org.projectnessie.cel.interpreter.Activation.PartialActivation;
+import org.projectnessie.cel.interpreter.ActivationFunction;
 import org.projectnessie.cel.interpreter.AttributeFactory.NamespacedAttribute;
 import org.projectnessie.cel.interpreter.Coster.Cost;
 import org.projectnessie.cel.interpreter.EvalState;
@@ -390,6 +394,66 @@ public class CELTest {
   @CsvSource(
       delimiter = ';',
       value = {
+        ".k                                     ; input   ; unknown",
+        ".k + '!'                               ; input!  ; unknown",
+        ".k == 'input'                          ; true    ; unknown",
+        "[.k].exists(x, x == 'input')           ; true    ; unknown",
+        "['input'].exists(k, k == .k)           ; true    ; unknown",
+        "['a'].map(k, .k)[0]                    ; input   ; unknown",
+        "['a'].map(k, ['b'].map(k, .k)[0])[0]   ; input   ; unknown",
+        "['a'].map(k, k)[0]                     ; a       ; a",
+        ".m.f                                   ; input.f ; unknown",
+        "[{'f': 'a'}].map(m, .m.f)[0]           ; input.f ; unknown",
+        "[{'f': 'a'}].map(m, m.f)[0]            ; a       ; a",
+        "[{'f': 'a'}].map(m, [1].map(i, m.f)[0])[0] ; a   ; a",
+        ".g                                     ; global  ; global",
+        "['a'].map(g, .g)[0]                    ; global  ; global",
+        "type(k) == .string                     ; true    ; unknown"
+      })
+  void leadingDotSkipsOnlyLoopVariables(String expression, String expected, String partial) {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("k", Decls.String),
+                Decls.newVar("g", Decls.String),
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.String)),
+                // Only unchecked programs can prefer this name to the loop variable.
+                Decls.newVar("m.f", Decls.String)));
+    Map<Object, Object> values = mapOf("k", "input", "m.f", "input.f");
+    ActivationFunction function =
+        name -> {
+          assertThat(name).doesNotStartWith(".");
+          return values.getOrDefault(name, ActivationFunction.ABSENT);
+        };
+    ProgramOption globals = globals(mapOf("k", "global k", "g", "global", "m.f", "global m.f"));
+
+    AstIssuesTuple checked = env.compile(expression);
+    assertThat(checked.hasIssues()).describedAs("%s", checked.getIssues()).isFalse();
+    for (Ast ast : List.of(checked.getAst(), env.parse(expression).getAst())) {
+      for (EvalOption option :
+          List.of(OptPartialEval, OptTrackState, OptExhaustiveEval, OptDisableNativeEval)) {
+        Program program = env.program(ast, evalOptions(OptPartialEval, option), globals);
+        assertThat(asText(program.eval(values).getVal())).isEqualTo(expected);
+        assertThat(asText(program.eval(function).getVal())).isEqualTo(expected);
+        assertThat(
+                asText(
+                    program
+                        .eval(partialVars(values, attributePattern("k"), attributePattern("m.f")))
+                        .getVal()))
+            .describedAs("partial, %s, checked: %s", option, ast.isChecked())
+            .isEqualTo(partial);
+      }
+    }
+  }
+
+  private static String asText(Val val) {
+    return isError(val) ? "error" : isUnknown(val) ? "unknown" : val.value().toString();
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
         // Errors and unknown values matter only where the variable is used.
         "cel.bind(x, 1 / 0, true)                      ; true",
         "cel.bind(x, 1 / 0, x == 1 || true)            ; true",
@@ -417,8 +481,7 @@ public class CELTest {
           env.program(ast, evalOptions(OptPartialEval, option))
               .eval(partialVars(mapOf("m", emptyMap()), attributePattern("u")))
               .getVal();
-      String actual = isError(val) ? "error" : isUnknown(val) ? "unknown" : val.value().toString();
-      assertThat(actual).describedAs("%s", option).isEqualTo(expected);
+      assertThat(asText(val)).describedAs("%s", option).isEqualTo(expected);
     }
   }
 
@@ -923,6 +986,205 @@ public class CELTest {
   }
 
   @Test
+  void partialEvaluationAppliesPatternsWithGlobalsAndInsideComprehensions() {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("a", Decls.Int),
+                Decls.newVar("b", Decls.Int),
+                Decls.newVar("x", Decls.Int),
+                Decls.newVar("xs", Decls.newListType(Decls.Int))));
+    Map<String, Object> bindings = Map.of("a", 1L, "b", 2L, "x", 1L, "xs", List.of(1L, 2L));
+    Map<String, Object> withoutGlobal = Map.of("a", 1L, "x", 1L, "xs", List.of(1L, 2L));
+
+    for (EvalOption[] options :
+        List.of(
+            new EvalOption[] {OptPartialEval},
+            new EvalOption[] {OptPartialEval, OptDisableNativeEval})) {
+      for (boolean withGlobals : List.of(false, true)) {
+        Object vars =
+            withGlobals
+                ? partialVars(withoutGlobal, attributePattern("a"), attributePattern("x"))
+                : partialVars(bindings, attributePattern("a"), attributePattern("x"));
+        for (String expression :
+            List.of(
+                "a == 1",
+                "a + b == 3",
+                "xs.exists(e, e == a)",
+                "[1, 2].exists(e, e == a)",
+                "xs.map(e, e + a)[0] == 2")) {
+          Ast ast = env.compile(expression).getAst();
+          Program program =
+              withGlobals
+                  ? env.program(ast, evalOptions(options), globals(Map.of("b", 2L)))
+                  : env.program(ast, evalOptions(options));
+          assertThat(program.eval(vars).getVal())
+              .as("%s globals=%s %s", expression, withGlobals, Arrays.toString(options))
+              .isInstanceOf(UnknownT.class);
+        }
+        // A comprehension variable shadows the root variable a pattern names.
+        for (String expression : List.of("xs.exists(x, x == 2)", "xs.all(x, x > 0)")) {
+          Ast ast = env.compile(expression).getAst();
+          Program program =
+              withGlobals
+                  ? env.program(ast, evalOptions(options), globals(Map.of("b", 2L)))
+                  : env.program(ast, evalOptions(options));
+          assertThat(program.eval(vars).getVal())
+              .as("%s globals=%s %s", expression, withGlobals, Arrays.toString(options))
+              .isSameAs(True);
+        }
+      }
+    }
+  }
+
+  @Test
+  void unknownPatternsApplyToDynamicKeys() {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newVar("names", Decls.newMapType(Decls.String, Decls.String)),
+                Decls.newVar("xs", Decls.newListType(Decls.Int)),
+                Decls.newVar("i", Decls.Int),
+                Decls.newVar("k", Decls.String),
+                Decls.newVar("q", Decls.String)));
+    Object vars =
+        partialVars(
+            Map.of(
+                "m",
+                Map.of("a", 1L, "b", 2L),
+                "names",
+                Map.of("x", "a", "y", "b"),
+                "xs",
+                List.of(10L, 11L),
+                "i",
+                0L,
+                "k",
+                "a",
+                "q",
+                "a"),
+            attributePattern("m").qualString("a"),
+            attributePattern("m").qualString("pending"),
+            attributePattern("xs").qualInt(0));
+
+    for (EvalOption[] options :
+        List.of(
+            new EvalOption[] {OptPartialEval},
+            new EvalOption[] {OptPartialEval, OptDisableNativeEval},
+            new EvalOption[] {OptPartialEval, OptTrackState},
+            new EvalOption[] {OptPartialEval, OptExhaustiveEval})) {
+      for (String expression :
+          List.of(
+              "m[k]",
+              "m[k] == 1",
+              "m[names['x']]",
+              "xs[i]",
+              "['a'].exists(e, m[e] == 1)",
+              "['pending'].exists(e, m[e] == 1)",
+              "['a'].map(q, m[q])[0]")) {
+        Program program = env.program(env.compile(expression).getAst(), evalOptions(options));
+        assertThat(program.eval(vars).getVal())
+            .as("%s %s", expression, Arrays.toString(options))
+            .isInstanceOf(UnknownT.class);
+      }
+      // The key is resolved where the expression is, not in the evaluation input.
+      for (String expression :
+          List.of(
+              "m[names['y']] == 2",
+              "['b'].exists(e, m[e] == 2)",
+              "['b'].all(q, m[q] == 2)",
+              "['y'].exists(e, m[names[e]] == 2)",
+              "['b'].exists(e, ['a'].exists(q, m[e] == 2))")) {
+        Program program = env.program(env.compile(expression).getAst(), evalOptions(options));
+        assertThat(program.eval(vars).getVal())
+            .as("%s %s", expression, Arrays.toString(options))
+            .isSameAs(True);
+      }
+    }
+  }
+
+  @Test
+  void residualKeepsAnUnknownElementWithADynamicKey() {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newVar("k", Decls.String)));
+    Ast ast = env.compile("m[k] == 1").getAst();
+    EvalResult result =
+        env.program(ast, evalOptions(OptPartialEval, OptTrackState))
+            .eval(
+                partialVars(
+                    Map.of("m", Map.of("a", 1L), "k", "a"), attributePattern("m").qualString("a")));
+
+    assertThat(result.getVal()).isInstanceOf(UnknownT.class);
+    assertThat(astToString(env.residualAst(ast, result.getEvalDetails()))).isEqualTo("m[k] == 1");
+  }
+
+  @Test
+  void residualReplacesNullElementsWithNull() {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("nulls", Decls.newListType(Decls.Dyn)), Decls.newVar("n", Decls.Dyn)));
+    Map<String, Object> known = Map.of("nulls", singletonList(null));
+
+    for (String element :
+        List.of("nulls[0]", "[null][0]", "{1: null}[1]", "{2u: null}[2u]", "{true: null}[true]")) {
+      Ast ast = env.compile(element + " == n").getAst();
+      EvalResult result =
+          env.program(ast, evalOptions(OptPartialEval, OptTrackState))
+              .eval(partialVars(known, attributePattern("n")));
+
+      assertThat(result.getVal()).as(element).isInstanceOf(UnknownT.class);
+      assertThat(astToString(env.residualAst(ast, result.getEvalDetails())))
+          .as(element)
+          .isEqualTo("null == n");
+    }
+  }
+
+  @Test
+  void partialEvaluationResolvesNestedKeysOnce() {
+    AtomicInteger calls = new AtomicInteger();
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.String)),
+                Decls.newVar("k", Decls.String),
+                Decls.newFunction(
+                    "f",
+                    Decls.newOverload("f_string", singletonList(Decls.String), Decls.String))));
+    ProgramOption counting =
+        functions(
+            Overload.unary(
+                "f",
+                value -> {
+                  calls.incrementAndGet();
+                  return value;
+                }));
+    String expression = "k";
+    int depth = 8;
+    for (int i = 0; i < depth; i++) {
+      expression = "m[f(" + expression + ")]";
+    }
+    Ast ast = env.compile(expression).getAst();
+    Object vars =
+        partialVars(
+            Map.of("m", Map.of("a", "a"), "k", "a"), attributePattern("m").qualString("other"));
+
+    for (EvalOption[] options :
+        List.of(
+            new EvalOption[] {OptPartialEval},
+            new EvalOption[] {OptPartialEval, OptTrackState},
+            new EvalOption[] {OptPartialEval, OptExhaustiveEval})) {
+      calls.set(0);
+      assertThat(env.program(ast, evalOptions(options), counting).eval(vars).getVal())
+          .isEqualTo(stringOf("a"));
+      assertThat(calls).as(Arrays.toString(options)).hasValue(depth);
+    }
+  }
+
+  @Test
   void GlobalVars() {
     Type mapStrDyn = Decls.newMapType(Decls.String, Decls.Dyn);
     Env e =
@@ -1329,6 +1591,10 @@ public class CELTest {
         "size(string(n) + 'x') == size(s)",
         "s.startsWith(string(n))",
         // Macros
+        "xs.exists(x, x == n)",
+        "xs.map(x, [x].map(y, y + n)) == [[2]]",
+        "{'a': xs}.exists(k, {'a': u}[k])",
+        "(xs + [1 + 1]).filter(x, u) == [1, 2]",
         "[1, 2].exists(x, x == n && i == 1) && u",
         "u && xs.map(x, x + n) == [1 + 1]",
         "[n, n].all(x, x == i) || u",
