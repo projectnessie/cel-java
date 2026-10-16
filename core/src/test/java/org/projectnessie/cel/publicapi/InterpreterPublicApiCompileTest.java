@@ -26,6 +26,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.Env;
 import org.projectnessie.cel.ProgramOption;
+import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
@@ -119,6 +120,9 @@ class InterpreterPublicApiCompileTest {
         Interpreter.newInterpreter(extended, container, registry, registry, attributes);
     Interpreter configuredNative =
         Interpreter.newInterpreter(extended, container, registry, registry, attributes, true);
+    Interpreter configuredRe2 =
+        Interpreter.newInterpreter(
+            extended, container, registry, registry, attributes, true, RegexEngine.RE2);
     InterpretableDecorator optimizer = Interpreter.optimize();
     InterpretablePlanner checked =
         InterpretablePlanner.newPlanner(
@@ -140,6 +144,7 @@ class InterpreterPublicApiCompileTest {
     assertThat(standard).isNotNull();
     assertThat(configured).isNotNull();
     assertThat(configuredNative).isNotNull();
+    assertThat(configuredRe2).isNotNull();
     assertThat(optimizer).isNotNull();
     assertThat(checked).isNotNull();
     assertThat(checkedMaps).isNotNull();

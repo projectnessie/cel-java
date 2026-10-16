@@ -21,6 +21,7 @@ import com.google.api.expr.v1alpha1.Reference;
 import com.google.api.expr.v1alpha1.Type;
 import java.util.HashMap;
 import java.util.Map;
+import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeProvider;
@@ -31,10 +32,11 @@ public interface InterpretablePlanner {
   Interpretable plan(Expr expr);
 
   /**
-   * newPlanner creates an interpretablePlanner which references a Dispatcher, TypeProvider,
-   * TypeAdapter, Container, and CheckedExpr value. These pieces of data are used to resolve
-   * functions, types, and namespaced identifiers at plan time rather than at runtime since it only
-   * needs to be done once and may be semi-expensive to compute.
+   * Creates a checked planner using the Java regex engine.
+   *
+   * <p>The dispatcher, provider, adapter, attribute factory, container, and checked metadata
+   * resolve functions, types, and namespaced identifiers at plan time rather than at runtime since
+   * it only needs to be done once.
    */
   static InterpretablePlanner newPlanner(
       Dispatcher disp,
@@ -53,13 +55,11 @@ public interface InterpretablePlanner {
         checked.getReferenceMapMap(),
         checked.getTypeMapMap(),
         PlanningPolicy.ESTABLISHED_ONLY,
+        RegexEngine.JAVA,
         decorators);
   }
 
-  /**
-   * newPlanner creates an interpretablePlanner from checked expression metadata without requiring a
-   * CheckedExpr wrapper.
-   */
+  /** Creates a checked planner from reference and type maps using the Java regex engine. */
   static InterpretablePlanner newPlanner(
       Dispatcher disp,
       TypeProvider provider,
@@ -78,13 +78,15 @@ public interface InterpretablePlanner {
         refMap,
         typeMap,
         PlanningPolicy.ESTABLISHED_ONLY,
+        RegexEngine.JAVA,
         decorators);
   }
 
   /**
-   * newUncheckedPlanner creates an interpretablePlanner which references a Dispatcher,
-   * TypeProvider, TypeAdapter, and Container to resolve functions and types at plan time.
-   * Namespaces present in Select expressions are resolved lazily at evaluation time.
+   * Creates an unchecked planner using the Java regex engine.
+   *
+   * <p>The planner uses the dispatcher, provider, adapter, attribute factory, and container where
+   * possible. Namespaces in select expressions are resolved lazily during evaluation.
    */
   static InterpretablePlanner newUncheckedPlanner(
       Dispatcher disp,
@@ -102,6 +104,7 @@ public interface InterpretablePlanner {
         new HashMap<>(),
         new HashMap<>(),
         PlanningPolicy.ESTABLISHED_ONLY,
+        RegexEngine.JAVA,
         decorators);
   }
 }

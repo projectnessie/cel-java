@@ -208,7 +208,13 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     };
   }
 
-  /** Match implements traits.Matcher.Match. */
+  /**
+   * Match implements traits.Matcher.Match using {@link java.util.regex.Pattern}.
+   *
+   * <p>This direct value-level operation retains CEL-Java's legacy Java-regex behavior. Programs
+   * created through the public CEL APIs may select a different engine for the standard {@code
+   * matches} function with {@link org.projectnessie.cel.ProgramOption#regexEngine}.
+   */
   @Override
   public Val match(Val pattern) {
     if (!(pattern instanceof StringT o)) {
@@ -218,6 +224,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       Pattern p = Pattern.compile(o.s);
       java.util.regex.Matcher m = p.matcher(s);
       return boolOf(m.find());
+    } catch (StackOverflowError e) {
+      return newErr("regular expression exceeds the stack of the thread");
     } catch (Exception e) {
       return newErr(e, "%s", e.getMessage());
     }
