@@ -29,7 +29,9 @@ import com.google.protobuf.FieldMask;
 import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.Value;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,11 +40,20 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Db maps from file / message / enum name to file description.
+ * Mutable descriptor database used by the Protocol Buffer checker and runtime adapters.
  *
- * <p>Each Db is isolated from each other, and while information about protobuf descriptors may be
- * fetched from the global protobuf registry, no descriptors are added to this registry, else the
- * isolation guarantees of the Db object would be violated.
+ * <p>The database indexes files, messages, enum constants, and extensions by their protobuf names.
+ * It is low-level registry infrastructure; applications normally configure a {@link
+ * ProtoTypeRegistry} instead.
+ *
+ * <p>A database owns its mutable index state. {@link #copy()} duplicates the indexes and shares the
+ * file descriptions; a database copies a shared file description before it changes a type's
+ * generated-versus-dynamic message representation, so those bindings stay independent between
+ * copies.
+ *
+ * <p>Registration mutates the database and is not a concurrent operation. Complete registration
+ * before sharing a database with evaluation callers. Do not mutate {@link #defaultDb}; use {@link
+ * #newDb()} to obtain an isolated database initialized with the built-in well-known types.
  */
 public final class Db {
 
@@ -52,6 +63,10 @@ public final class Db {
   private final List<FileDescription> files;
 
   private volatile ExtensionRegistry extensionRegistry;
+
+  // Marks the file descriptions this database may update in place. copy() replaces it on both
+  // databases, so neither updates a description the other can see.
+  private volatile Object ownership = new Object();
 
   /** DefaultDb used at evaluation time or unless overridden at check time. */
   public static final Db defaultDb = new Db(new HashMap<>(), new ArrayList<>());
@@ -79,19 +94,34 @@ public final class Db {
 
   /** NewDb creates a new `pb.Db` with an empty type name to file description map. */
   public static Db newDb() {
-    // The FileDescription objects in the default db contain lazily initialized TypeDescription
-    // values which may point to the state contained in the DefaultDb irrespective of this shallow
-    // copy; however, the type graph for a field is idempotently computed, and is guaranteed to
-    // only be initialized once thanks to atomic values within the TypeDescription objects, so it
-    // is safe to share these values across instances.
     return defaultDb.copy();
   }
 
-  /** Copy creates a copy of the current database with its own internal descriptor mapping. */
+  /**
+   * Copies this database with independent mutable indexes and type descriptions.
+   *
+   * <p>Immutable protobuf descriptors and enum/field descriptions may be shared. Changes to message
+   * representation bindings or subsequent registrations in either database are isolated from the
+   * other.
+   *
+   * @return an independent mutable copy
+   */
   public Db copy() {
-    Map<String, FileDescription> revFileDescriptorMap = new HashMap<>(this.revFileDescriptorMap);
-    List<FileDescription> files = new ArrayList<>(this.files);
-    return new Db(revFileDescriptorMap, files);
+    ownership = new Object();
+    return new Db(new HashMap<>(revFileDescriptorMap), new ArrayList<>(files));
+  }
+
+  /** Returns {@code shared}, or a copy of it that replaces it in this database's indexes. */
+  private FileDescription ownedDescription(FileDescription shared) {
+    Object owner = ownership;
+    if (shared.owner == owner) {
+      return shared;
+    }
+    FileDescription owned = shared.copy();
+    owned.owner = owner;
+    revFileDescriptorMap.replaceAll((name, fd) -> fd == shared ? owned : fd);
+    files.replaceAll(fd -> fd == shared ? owned : fd);
+    return owned;
   }
 
   /** FileDescriptions returns the set of file descriptions associated with this db. */
@@ -104,6 +134,19 @@ public final class Db {
    * message and enum types into the `pb.Db`.
    */
   public FileDescription registerDescriptor(FileDescriptor fileDesc) {
+    return registerDescriptor(fileDesc, null);
+  }
+
+  /** Returns the registered description of a file, or {@code null}. */
+  FileDescription registeredDescription(FileDescriptor fileDesc) {
+    return revFileDescriptorMap.get(path(fileDesc));
+  }
+
+  /**
+   * Registers a file, reusing {@code description} when it was already built from {@code fileDesc}
+   * (for example to validate the registration), or building one when it is {@code null}.
+   */
+  FileDescription registerDescriptor(FileDescriptor fileDesc, FileDescription description) {
     String path = path(fileDesc);
     FileDescription fd = revFileDescriptorMap.get(path);
     if (fd != null) {
@@ -122,7 +165,8 @@ public final class Db {
     //    if err == nil {
     //      fileDesc = globalFD
     //    }
-    fd = newFileDescription(fileDesc);
+    fd = description != null ? description : newFileDescription(fileDesc);
+    fd.owner = ownership;
     for (String enumValName : fd.getEnumNames()) {
       revFileDescriptorMap.put(enumValName, fd);
     }
@@ -157,7 +201,11 @@ public final class Db {
       fd = registerDescriptor(msgDesc.getFile());
       revFileDescriptorMap.put(typeName, fd);
     }
-    describeType(typeName).updateReflectType(message);
+    if (fd.getTypeDescription(typeName).reflectType()
+        != message.getDefaultInstanceForType().getClass()) {
+      fd = ownedDescription(fd);
+      fd.getTypeDescription(typeName).updateReflectType(message);
+    }
     return fd;
   }
 
@@ -220,35 +268,22 @@ public final class Db {
   }
 
   /**
-   * CollectFileDescriptorSet builds a file descriptor set associated with the file where the input
-   * message is declared.
+   * Collects the descriptor for a message's file and all transitive file dependencies.
+   *
+   * @param message message whose descriptor graph to traverse
+   * @return a newly allocated set in dependency-discovery order
    */
   public static Set<FileDescriptor> collectFileDescriptorSet(Message message) {
-    Set<FileDescriptor> fdMap = new LinkedHashSet<>();
-    Descriptor messageDesc = message.getDescriptorForType();
-    FileDescriptor messageFile = messageDesc.getFile();
-    fdMap.add(messageFile);
-    fdMap.addAll(messageFile.getPublicDependencies());
-
-    //    parentFile = message.ProtoReflect().Descriptor().ParentFile()
-    //    fdMap[parentFile.Path()] = parentFile
-    //    // Initialize list of dependencies
-    //    deps := make([]protoreflect.FileImport, parentFile.Imports().Len())
-    //    for i := 0; i < parentFile.Imports().Len(); i++ {
-    //      deps[i] = parentFile.Imports().Get(i)
-    //    }
-    //    // Expand list for new dependencies
-    //    for i := 0; i < len(deps); i++ {
-    //      dep := deps[i]
-    //      if _, found := fdMap[dep.Path()]; found {
-    //        continue
-    //      }
-    //      fdMap[dep.Path()] = dep.FileDescriptor
-    //      for j := 0; j < dep.FileDescriptor.Imports().Len(); j++ {
-    //        deps = append(deps, dep.FileDescriptor.Imports().Get(j))
-    //      }
-    //    }
-    return fdMap;
+    Set<FileDescriptor> descriptors = new LinkedHashSet<>();
+    Deque<FileDescriptor> pending = new ArrayDeque<>();
+    pending.add(message.getDescriptorForType().getFile());
+    while (!pending.isEmpty()) {
+      FileDescriptor descriptor = pending.removeFirst();
+      if (descriptors.add(descriptor)) {
+        pending.addAll(descriptor.getDependencies());
+      }
+    }
+    return descriptors;
   }
 
   @Override
