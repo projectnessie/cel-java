@@ -198,6 +198,41 @@ class NativePlanRootTest {
   }
 
   @TestFactory
+  Stream<DynamicTest> topLevelListConsumerRootsBelongOnlyToTheIntegratedPlanner() {
+    List<Object> nullValues = new ArrayList<>();
+    nullValues.add(null);
+    List<RootCase> cases =
+        List.of(
+            new RootCase("flags[1]", Map.of("flags", List.of(true, false))),
+            new RootCase("numbers[1]", Map.of("numbers", new long[] {7L, 41L})),
+            new RootCase("doubles[1]", Map.of("doubles", new double[] {1.0d, -0.0d})),
+            new RootCase("words[1]", Map.of("words", new String[] {"zero", "value"})),
+            new RootCase("nulls[0]", Map.of("nulls", nullValues)),
+            new RootCase(
+                "wordTarget in words",
+                Map.of("wordTarget", "value", "words", new String[] {"zero", "value"})));
+
+    return integratedRootTests(listEnv(), cases);
+  }
+
+  @TestFactory
+  Stream<DynamicTest> scalarListLiteralConsumerRootsBelongOnlyToTheIntegratedPlanner() {
+    Map<String, Object> values =
+        Map.of(
+            "b", true, "c", false, "x", 41L, "y", 42L, "d", 1.0d, "e", -0.0d, "s", "value", "t",
+            "other");
+    return integratedRootTests(
+        List.of(
+            new RootCase("[b, c][1]", values),
+            new RootCase("[x, y][0]", values),
+            new RootCase("[d, e][1]", values),
+            new RootCase("[s, t][0]", values),
+            new RootCase("size([x, y])", values),
+            new RootCase("[x, y].size()", values),
+            new RootCase("s in [t, s]", values)));
+  }
+
+  @TestFactory
   Stream<DynamicTest> mapSelectorsPreserveEstablishedCompatibilityResults() {
     Map<String, Object> nullValue = new HashMap<>();
     nullValue.put("answer", null);

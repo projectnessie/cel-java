@@ -52,6 +52,7 @@ import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.UintT;
+import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.ExactAggregateFieldProvider;
 import org.projectnessie.cel.common.types.ref.ExactAggregateTypeAdapter;
@@ -61,6 +62,7 @@ import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeProvider;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Trait;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
 import org.projectnessie.cel.interpreter.AttributeFactory.Qualifier;
@@ -250,6 +252,11 @@ final class Planner implements InterpretablePlanner {
         && !isLocalVariable(id)) {
       CheckedAggregateMaterializer materializer =
           new CheckedAggregateMaterializer(exactAdapter, cType);
+      if (decorators.length == 0 && nativeCertifiedHostAggregatePlanning()) {
+        if (cType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE) {
+          return new NativeExactAggregateIdent(id, identName, adapter, materializer, partialEval());
+        }
+      }
       return new EvalExactAggregateIdent(id, identName, adapter, materializer, partialEval());
     }
 
@@ -274,6 +281,9 @@ final class Planner implements InterpretablePlanner {
         }
         if (hasNullType(id)) {
           return new NativeNullIdent(id, identName, adapter, partialEval());
+        }
+        if (hasListType(id)) {
+          return new NativeRawIdent(id, identName, adapter, partialEval());
         }
       }
       return new EvalIdent(id, identName, adapter, partialEval());
@@ -480,6 +490,12 @@ final class Planner implements InterpretablePlanner {
         && adapter instanceof ExactAggregateTypeAdapter exactAdapter) {
       CheckedAggregateMaterializer materializer =
           new CheckedAggregateMaterializer(exactAdapter, resultType);
+      if (nativeCertifiedHostAggregatePlanning()
+          && topLevelReference(expr.getSelectExpr().getOperand()) != null) {
+        if (resultType.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE) {
+          return new NativeExactListFieldAttr(expr.getId(), attribute.attr(), materializer);
+        }
+      }
       return new EvalExactAggregateFieldAttr(expr.getId(), attribute.attr(), materializer);
     }
     return specializeScalarSelector(expr, operandType, fieldType, attribute);
@@ -628,11 +644,35 @@ final class Planner implements InterpretablePlanner {
       if (constantSetMembership != null) {
         return constantSetMembership;
       }
+      Interpretable exactSetMembership =
+          specializeExactScalarSetMembership(expr, resolvedFunc, args);
+      if (exactSetMembership != null) {
+        return exactSetMembership;
+      }
+      Interpretable literalMembership =
+          specializeStringListLiteralMembership(expr, resolvedFunc, args);
+      if (literalMembership != null) {
+        return literalMembership;
+      }
+      Interpretable membership = specializeTopLevelStringListMembership(expr, resolvedFunc, args);
+      if (membership != null) {
+        return membership;
+      }
       // Decorators can observe the operand.
       if (decorators.length == 0
           && argCount == 2
           && args[1] instanceof EvalExactAggregateIdent aggregate) {
         args[1] = aggregate.lookupOperand();
+      }
+    }
+    if (resolvedFunc.fnName.equals(Overloads.Size)) {
+      Interpretable literalSize = specializeScalarListLiteralSize(expr, resolvedFunc, args);
+      if (literalSize != null) {
+        return literalSize;
+      }
+      Interpretable sourceSize = specializeTopLevelListSize(expr, resolvedFunc, args);
+      if (sourceSize != null) {
+        return sourceSize;
       }
     }
 
@@ -1010,6 +1050,11 @@ final class Planner implements InterpretablePlanner {
 
   /** planCallEqual generates an equals (==) Interpretable. */
   Interpretable planCallEqual(Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
+    Interpretable exactListEquality =
+        specializeExactScalarListEquality(expr, resolvedFunction, args);
+    if (exactListEquality != null) {
+      return exactListEquality;
+    }
     if (nativeScalarPlanning()
         && resolvedFunction.overloadId.equals(Overloads.Equals)
         && args.length == 2
@@ -1029,9 +1074,61 @@ final class Planner implements InterpretablePlanner {
     return new EvalEq(expr.getId(), established[0], established[1]);
   }
 
+  private Interpretable specializeExactScalarListEquality(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!resolvedFunction.overloadId.equals(Overloads.Equals)) {
+      return null;
+    }
+    NativeScalarKind kind = exactScalarListEqualityKind(expr, arguments);
+    return kind != null
+        ? new NativeExactListEquality(expr.getId(), arguments[0], arguments[1], kind, adapter)
+        : null;
+  }
+
+  private Interpretable specializeExactScalarListInequality(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!resolvedFunction.overloadId.equals(Overloads.NotEquals)) {
+      return null;
+    }
+    NativeScalarKind kind = exactScalarListEqualityKind(expr, arguments);
+    return kind != null
+        ? new NativeExactListInequality(expr.getId(), arguments[0], arguments[1], kind, adapter)
+        : null;
+  }
+
+  private NativeScalarKind exactScalarListEqualityKind(Expr expr, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeCertifiedHostAggregatePlanning()
+        || !exactStandardImplementation(expr)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[0] instanceof NativeListSourceCapability left)
+        || !(arguments[1] instanceof NativeListSourceCapability right)
+        || !left.exactListSource()
+        || !right.exactListSource()
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    Type leftType = typeMap.get(call.getArgs(0).getId());
+    Type rightType = typeMap.get(call.getArgs(1).getId());
+    if (leftType == null
+        || leftType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || !leftType.equals(rightType)) {
+      return null;
+    }
+    NativeScalarKind kind = nativeKind(leftType.getListType().getElemType());
+    return kind != null && kind != NativeScalarKind.NULL ? kind : null;
+  }
+
   /** planCallNotEqual generates a not equals (!=) Interpretable. */
   Interpretable planCallNotEqual(
       Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
+    Interpretable exactListInequality =
+        specializeExactScalarListInequality(expr, resolvedFunction, args);
+    if (exactListInequality != null) {
+      return exactListInequality;
+    }
     if (nativeScalarPlanning()
         && resolvedFunction.overloadId.equals(Overloads.NotEquals)
         && args.length == 2
@@ -1192,7 +1289,7 @@ final class Planner implements InterpretablePlanner {
     Call call = expr.getCallExpr();
     Expr operandExpr = call.hasTarget() ? call.getTarget() : call.getArgs(0);
     Type opType = typeMap.get(operandExpr.getId());
-    Interpretable op = asEstablished(attributeOperand(operandExpr, args[0]));
+    Interpretable op = attributeOperand(operandExpr, args[0]);
     Interpretable ind = args[1];
     InterpretableAttribute opAttr = operandAttr(operandExpr, op);
     if (opAttr == null) {
@@ -1208,24 +1305,52 @@ final class Planner implements InterpretablePlanner {
           && resolvedFunction.overloadId.equals(Overloads.IndexMap)
           && topLevelReference(operandExpr) != null
           && exactStringMapResult(expr, opType)) {
-        return specializeScalarAttribute(expr, opAttr);
+        Interpretable specializedMap = specializeScalarAttribute(expr, opAttr);
+        if (specializedMap != opAttr) {
+          return specializedMap;
+        }
       }
-      return opAttr;
+      Interpretable specialized =
+          specializeScalarListLiteralIndex(expr, resolvedFunction, op, indConst, opAttr);
+      if (specialized != opAttr) {
+        return specialized;
+      }
+      specialized =
+          specializeTopLevelListIndex(
+              expr, resolvedFunction, operandExpr, opType, op, indConst, opAttr);
+      if (specialized != opAttr || !NativeIsland.supports(op)) {
+        return specialized;
+      }
+      InterpretableAttribute establishedOp = operandAttr(operandExpr, asEstablished(op));
+      if (establishedOp == null) {
+        return null;
+      }
+      establishedOp.addQualifier(qual);
+      return establishedOp;
     }
     if (ind instanceof InterpretableAttribute indAttr) {
       Qualifier qual = attrFactory.newQualifier(opType, expr.getId(), indAttr);
       if (qual == null) {
         return null;
       }
-      opAttr.addQualifier(qual);
-      return opAttr;
+      InterpretableAttribute establishedOp = operandAttr(operandExpr, asEstablished(op));
+      if (establishedOp == null) {
+        return null;
+      }
+      establishedOp.addQualifier(qual);
+      return establishedOp;
     }
     InterpretableAttribute indQual = relativeAttr(expr.getId(), asEstablished(ind));
     if (indQual == null) {
       return null;
     }
-    opAttr.addQualifier(indQual);
-    return opAttr;
+    InterpretableAttribute establishedOp = operandAttr(operandExpr, asEstablished(op));
+    if (establishedOp == null) {
+      return null;
+    }
+    establishedOp.addQualifier(indQual);
+    return specializeDynamicTopLevelListIndex(
+        expr, resolvedFunction, operandExpr, opType, op, ind, establishedOp);
   }
 
   private Interpretable specializeScalarAttribute(Expr expr, InterpretableAttribute attribute) {
@@ -1279,6 +1404,305 @@ final class Planner implements InterpretablePlanner {
         && resultType.equals(operandType.getMapType().getValueType());
   }
 
+  private Interpretable specializeTopLevelListIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Expr operandExpression,
+      Type operandType,
+      Interpretable operand,
+      InterpretableConst index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    Type resultType = typeMap.get(expr.getId());
+    Type indexType = typeMap.get(indexExpression.getId());
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.fnName.equals(Operator.Index.id)
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || !(operand instanceof NativeListSourceCapability raw)
+        || !retainedListSource(operandExpression, raw)
+        || indexExpression.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR
+        || indexExpression.getConstExpr().getConstantKindCase()
+            != Constant.ConstantKindCase.INT64_VALUE
+        || indexType == null
+        || indexType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE
+        || indexType.getPrimitive() != PrimitiveType.INT64
+        || operandType == null
+        || operandType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || resultType == null
+        || !resultType.equals(operandType.getListType().getElemType())) {
+      return established;
+    }
+    long indexValue = index.value().intValue();
+    if (indexValue < Integer.MIN_VALUE || indexValue > Integer.MAX_VALUE) {
+      return established;
+    }
+    boolean directArrayAccess = raw.exactListSource() || nativePlannerOwnedAggregatePlanning();
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanListIndex(
+          expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntListIndex(
+          expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintListIndex(
+          expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleListIndex(
+          expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringListIndex(
+          expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess);
+    }
+    return hasNullType(expr.getId())
+        ? new NativeNullListIndex(
+            expr.getId(), adapter, established.attr(), raw, indexValue, directArrayAccess)
+        : established;
+  }
+
+  private Interpretable specializeDynamicTopLevelListIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Expr operandExpression,
+      Type operandType,
+      Interpretable operand,
+      Interpretable index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    Type resultType = typeMap.get(expr.getId());
+    Type indexType = typeMap.get(indexExpression.getId());
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.fnName.equals(Operator.Index.id)
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || !(operand instanceof NativeListSourceCapability source)
+        || !(index instanceof NativeIntCapability nativeIndex)
+        || !retainedListSource(operandExpression, source)
+        || indexType == null
+        || indexType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE
+        || indexType.getPrimitive() != PrimitiveType.INT64
+        || operandType == null
+        || operandType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || resultType == null
+        || !resultType.equals(operandType.getListType().getElemType())) {
+      return established;
+    }
+    boolean directArrayAccess = source.exactListSource() || nativePlannerOwnedAggregatePlanning();
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanListIndex(
+          expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntListIndex(
+          expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintListIndex(
+          expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleListIndex(
+          expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess);
+    }
+    if (hasPrimitiveType(expr.getId(), PrimitiveType.STRING)) {
+      return new NativeStringListIndex(
+          expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess);
+    }
+    return hasNullType(expr.getId())
+        ? new NativeNullListIndex(
+            expr.getId(), adapter, established.attr(), source, nativeIndex, directArrayAccess)
+        : established;
+  }
+
+  private Interpretable specializeScalarListLiteralIndex(
+      Expr expr,
+      ResolvedFunction resolvedFunction,
+      Interpretable operand,
+      InterpretableConst index,
+      InterpretableAttribute established) {
+    Call call = expr.getCallExpr();
+    Expr indexExpression = call.hasTarget() ? call.getArgs(0) : call.getArgs(1);
+    if (!nativePlannerOwnedAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.fnName.equals(Operator.Index.id)
+        || !resolvedFunction.overloadId.equals(Overloads.IndexList)
+        || indexExpression.getExprKindCase() != Expr.ExprKindCase.CONST_EXPR
+        || indexExpression.getConstExpr().getConstantKindCase()
+            != Constant.ConstantKindCase.INT64_VALUE
+        || !hasPrimitiveType(indexExpression.getId(), PrimitiveType.INT64)) {
+      return established;
+    }
+    long indexValue = index.value().intValue();
+    if (indexValue < Integer.MIN_VALUE || indexValue > Integer.MAX_VALUE) {
+      return established;
+    }
+    int effectiveIndex = Math.toIntExact(indexValue);
+    if (operand instanceof NativeBooleanListLiteralCapability list
+        && hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return new NativeBooleanListLiteralIndex(
+          expr.getId(), adapter, established.attr(), list, effectiveIndex);
+    }
+    if (operand instanceof NativeIntListLiteralCapability list
+        && hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return new NativeIntListLiteralIndex(
+          expr.getId(), adapter, established.attr(), list, effectiveIndex);
+    }
+    if (operand instanceof NativeUintListLiteralCapability list
+        && hasPrimitiveType(expr.getId(), PrimitiveType.UINT64)) {
+      return new NativeUintListLiteralIndex(
+          expr.getId(), adapter, established.attr(), list, effectiveIndex);
+    }
+    if (operand instanceof NativeDoubleListLiteralCapability list
+        && hasPrimitiveType(expr.getId(), PrimitiveType.DOUBLE)) {
+      return new NativeDoubleListLiteralIndex(
+          expr.getId(), adapter, established.attr(), list, effectiveIndex);
+    }
+    return operand instanceof NativeStringListLiteralCapability list
+            && hasPrimitiveType(expr.getId(), PrimitiveType.STRING)
+        ? new NativeStringListLiteralIndex(
+            expr.getId(), adapter, established.attr(), list, effectiveIndex)
+        : established;
+  }
+
+  private Interpretable specializeScalarListLiteralSize(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    if (!nativePlannerOwnedAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || (!resolvedFunction.overloadId.equals(Overloads.SizeList)
+            && !resolvedFunction.overloadId.equals(Overloads.SizeListInst))
+        || arguments.length != 1
+        || !(arguments[0] instanceof NativeScalarListLiteralCapability)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+      return null;
+    }
+    return new NativeListLiteralSize(
+        expr.getId(),
+        resolvedFunction.fnName,
+        resolvedFunction.overloadId,
+        arguments[0],
+        resolvedFunction.implementation);
+  }
+
+  private Interpretable specializeTopLevelListSize(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    Expr operandExpression = call.hasTarget() ? call.getTarget() : call.getArgs(0);
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || (!resolvedFunction.overloadId.equals(Overloads.SizeList)
+            && !resolvedFunction.overloadId.equals(Overloads.SizeListInst))
+        || arguments.length != 1
+        || !(arguments[0] instanceof NativeListSourceCapability source)
+        || !retainedListSource(operandExpression, source)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.INT64)
+        || !hasListType(operandExpression.getId())) {
+      return null;
+    }
+    return new NativeListSourceSize(
+        expr.getId(),
+        resolvedFunction.fnName,
+        resolvedFunction.overloadId,
+        arguments[0],
+        resolvedFunction.implementation,
+        source.exactListSource() || nativePlannerOwnedAggregatePlanning());
+  }
+
+  private Interpretable specializeStringListLiteralMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativePlannerOwnedAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[0] instanceof NativeStringCapability)
+        || !(arguments[1] instanceof NativeStringListLiteralCapability)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)
+        || !hasPrimitiveType(call.getArgs(0).getId(), PrimitiveType.STRING)) {
+      return null;
+    }
+    return new NativeStringListLiteralMembership(
+        expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation);
+  }
+
+  private Interpretable specializeTopLevelStringListMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeListTraversalPlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[0] instanceof NativeStringCapability)
+        || !(arguments[1] instanceof NativeListSourceCapability source)
+        || !retainedListSource(call.getArgs(1), source)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)
+        || !hasPrimitiveType(call.getArgs(0).getId(), PrimitiveType.STRING)) {
+      return null;
+    }
+    Type listType = typeMap.get(call.getArgs(1).getId());
+    if (listType == null
+        || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE
+        || listType.getListType().getElemType().getPrimitive() != PrimitiveType.STRING) {
+      return null;
+    }
+    return new NativeStringListMembership(
+        expr.getId(),
+        arguments[0],
+        arguments[1],
+        resolvedFunction.implementation,
+        source.exactListSource() || nativePlannerOwnedAggregatePlanning());
+  }
+
+  private Interpretable specializeExactScalarSetMembership(
+      Expr expr, ResolvedFunction resolvedFunction, Interpretable[] arguments) {
+    Call call = expr.getCallExpr();
+    if (!nativeCertifiedHostAggregatePlanning()
+        || resolvedFunction.nativeDescriptor() == null
+        || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || call.hasTarget()
+        || call.getArgsCount() != 2
+        || arguments.length != 2
+        || !(arguments[1] instanceof NativeListSourceCapability source)
+        || !source.exactListSource()
+        || !retainedListSource(call.getArgs(1), source)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    Type listType = typeMap.get(call.getArgs(1).getId());
+    if (listType == null || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE) {
+      return null;
+    }
+    NativeScalarKind kind = nativeKind(listType.getListType().getElemType());
+    if (kind == null
+        || kind == NativeScalarKind.NULL
+        || nativeKind(call.getArgs(0).getId()) != kind) {
+      return null;
+    }
+    boolean supportedNeedle =
+        switch (kind) {
+          case BOOLEAN -> arguments[0] instanceof NativeBooleanCapability;
+          case INT -> arguments[0] instanceof NativeIntCapability;
+          case UINT -> arguments[0] instanceof NativeUintCapability;
+          case DOUBLE -> arguments[0] instanceof NativeDoubleCapability;
+          case STRING -> arguments[0] instanceof NativeStringCapability;
+          //noinspection DataFlowIssue
+          case NULL -> false;
+        };
+    return supportedNeedle
+        ? new NativeExactSetMembership(
+            expr.getId(), arguments[0], arguments[1], resolvedFunction.implementation, kind)
+        : null;
+  }
+
   /** planCreateList generates a list construction Interpretable. */
   Interpretable planCreateList(Expr expr) {
     CreateList list = expr.getListExpr();
@@ -1299,7 +1723,10 @@ final class Planner implements InterpretablePlanner {
     if (folded != null) {
       return folded;
     }
-    return new EvalList(expr.getId(), asEstablished(elems), optionalIndices, adapter);
+    Interpretable nativeLiteral = specializeScalarListLiteral(expr, elems, optionalIndices);
+    return nativeLiteral != null
+        ? nativeLiteral
+        : new EvalList(expr.getId(), asEstablished(elems), optionalIndices, adapter);
   }
 
   private Interpretable foldConstantList(
@@ -1313,7 +1740,145 @@ final class Planner implements InterpretablePlanner {
     if (folded == null) {
       return null;
     }
-    return folded;
+    for (boolean optional : optionalIndices) {
+      if (optional) {
+        return folded;
+      }
+    }
+    if (!nativePlannerOwnedAggregatePlanning() || !(folded.value() instanceof Lister list)) {
+      return folded;
+    }
+    Type listType = typeMap.get(expr.getId());
+    if (listType == null || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE) {
+      return folded;
+    }
+    NativeScalarKind kind = nativeKind(listType.getListType().getElemType());
+    if (kind == null
+        || kind == NativeScalarKind.NULL
+        || !constantListValuesMatch(list, kind, elements.length)) {
+      return folded;
+    }
+    return switch (kind) {
+      case BOOLEAN -> new NativeConstantBooleanListLiteral(expr.getId(), list);
+      case INT -> new NativeConstantIntListLiteral(expr.getId(), list);
+      case UINT -> new NativeConstantUintListLiteral(expr.getId(), list);
+      case DOUBLE -> new NativeConstantDoubleListLiteral(expr.getId(), list);
+      case STRING -> new NativeConstantStringListLiteral(expr.getId(), list);
+      //noinspection DataFlowIssue
+      case NULL -> folded;
+    };
+  }
+
+  private static boolean constantListValuesMatch(
+      Lister list, NativeScalarKind kind, int expectedSize) {
+    try {
+      if (list.nativeSize() != expectedSize) {
+        return false;
+      }
+      for (int index = 0; index < expectedSize; index++) {
+        Val value = list.nativeGetAt(index);
+        boolean matches =
+            switch (kind) {
+              case BOOLEAN -> value.getClass() == BoolT.class;
+              case INT -> value.getClass() == IntT.class;
+              case UINT -> value.getClass() == UintT.class;
+              case DOUBLE -> value.getClass() == DoubleT.class;
+              case STRING -> value.getClass() == StringT.class && value.value() instanceof String;
+              case NULL -> false;
+            };
+        if (!matches) {
+          return false;
+        }
+      }
+      return true;
+    } catch (RuntimeException failure) {
+      return false;
+    }
+  }
+
+  private Interpretable specializeScalarListLiteral(
+      Expr expr, Interpretable[] elements, boolean[] optionalIndices) {
+    if (!nativePlannerOwnedAggregatePlanning()) {
+      return null;
+    }
+    for (boolean optional : optionalIndices) {
+      if (optional) {
+        return null;
+      }
+    }
+    Type listType = typeMap.get(expr.getId());
+    if (listType == null || listType.getTypeKindCase() != Type.TypeKindCase.LIST_TYPE) {
+      return null;
+    }
+    Type elementType = listType.getListType().getElemType();
+    if (elementType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE) {
+      return null;
+    }
+    boolean constantElements = true;
+    for (Expr element : expr.getListExpr().getElementsList()) {
+      constantElements &= element.getExprKindCase() == Expr.ExprKindCase.CONST_EXPR;
+    }
+    PrimitiveType primitiveType = elementType.getPrimitive();
+    if (primitiveType == PrimitiveType.BOOL && allBooleanCapabilities(elements)) {
+      return new NativeBooleanListLiteral(expr.getId(), elements, constantElements, adapter);
+    }
+    if (primitiveType == PrimitiveType.INT64 && allIntCapabilities(elements)) {
+      return new NativeIntListLiteral(expr.getId(), elements, constantElements, adapter);
+    }
+    if (primitiveType == PrimitiveType.UINT64 && allUintCapabilities(elements)) {
+      return new NativeUintListLiteral(expr.getId(), elements, constantElements, adapter);
+    }
+    if (primitiveType == PrimitiveType.DOUBLE && allDoubleCapabilities(elements)) {
+      return new NativeDoubleListLiteral(expr.getId(), elements, constantElements, adapter);
+    }
+    return primitiveType == PrimitiveType.STRING && allStringCapabilities(elements)
+        ? new NativeStringListLiteral(expr.getId(), elements, constantElements, adapter)
+        : null;
+  }
+
+  private static boolean allBooleanCapabilities(Interpretable[] elements) {
+    for (Interpretable element : elements) {
+      if (!(element instanceof NativeBooleanCapability)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean allIntCapabilities(Interpretable[] elements) {
+    for (Interpretable element : elements) {
+      if (!(element instanceof NativeIntCapability)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean allUintCapabilities(Interpretable[] elements) {
+    for (Interpretable element : elements) {
+      if (!(element instanceof NativeUintCapability)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean allDoubleCapabilities(Interpretable[] elements) {
+    for (Interpretable element : elements) {
+      if (!(element instanceof NativeDoubleCapability)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean allStringCapabilities(Interpretable[] elements) {
+    for (Interpretable element : elements) {
+      if (!(element instanceof NativeStringCapability)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** planCreateStruct generates a map or object construction Interpretable. */
@@ -1470,6 +2035,14 @@ final class Planner implements InterpretablePlanner {
         asEstablished(cond),
         asEstablished(step),
         asEstablished(result));
+  }
+
+  private boolean exactStandardImplementation(Expr expression) {
+    return StandardOverloadProvenance.isExactStandard(disp, refMap, expression);
+  }
+
+  private boolean retainedListSource(Expr expression, NativeListSourceCapability source) {
+    return topLevelReference(expression) != null || source instanceof NativeExactListFieldAttr;
   }
 
   /** planConst generates a constant valued Interpretable. */
@@ -1633,6 +2206,19 @@ final class Planner implements InterpretablePlanner {
     return policy.nativeSpecializationPermitted() && adapter instanceof StandardScalarTypeAdapter;
   }
 
+  private boolean nativePlannerOwnedAggregatePlanning() {
+    return nativeScalarPlanning()
+        && (adapter == DefaultTypeAdapter.Instance || adapter instanceof ProtoTypeRegistry);
+  }
+
+  private boolean nativeCertifiedHostAggregatePlanning() {
+    return nativeScalarPlanning() && adapter instanceof ExactAggregateTypeAdapter;
+  }
+
+  private boolean nativeListTraversalPlanning() {
+    return nativePlannerOwnedAggregatePlanning() || nativeCertifiedHostAggregatePlanning();
+  }
+
   private NativeScalarKind nativeKind(long id) {
     return nativeKind(typeMap.get(id));
   }
@@ -1662,6 +2248,11 @@ final class Planner implements InterpretablePlanner {
     return type != null
         && type.getTypeKindCase() == Type.TypeKindCase.PRIMITIVE
         && type.getPrimitive() == primitiveType;
+  }
+
+  private boolean hasListType(long id) {
+    Type type = typeMap.get(id);
+    return type != null && type.getTypeKindCase() == Type.TypeKindCase.LIST_TYPE;
   }
 
   private static boolean isAggregateType(Type type) {

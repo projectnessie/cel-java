@@ -25,6 +25,7 @@ import static org.projectnessie.cel.ProgramOption.evalOptions;
 import static org.projectnessie.cel.checker.Decls.Double;
 import static org.projectnessie.cel.checker.Decls.Int;
 import static org.projectnessie.cel.checker.Decls.String;
+import static org.projectnessie.cel.checker.Decls.Uint;
 import static org.projectnessie.cel.checker.Decls.newListType;
 import static org.projectnessie.cel.checker.Decls.newMapType;
 import static org.projectnessie.cel.checker.Decls.newObjectType;
@@ -41,6 +42,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -107,6 +109,28 @@ class AggregateResultsTest {
         expression,
         input,
         expected);
+  }
+
+  static Stream<Arguments> lists() {
+    int[] ints = {1, 2, 3};
+    int[] longer = {1, 2, 3, 4};
+    int[] different = {1, 9, 3};
+    return Stream.of(
+        arguments("[u, 2u][0] == 1u", Map.of("u", ULong.valueOf(1L)), true),
+        arguments("[u, 2u][1] == 2u", Map.of("u", ULong.valueOf(1L)), true),
+        arguments("a == b", Map.of("a", ints, "b", ints.clone()), true),
+        arguments("a == b", Map.of("a", ints, "b", longer), false),
+        arguments("a == b", Map.of("a", longer, "b", ints), false),
+        arguments("a != b", Map.of("a", ints, "b", longer), true),
+        arguments("a == b", Map.of("a", ints, "b", different), false));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void lists(String expression, Map<String, Object> input, Object expected) {
+    Map<String, Type> types = Map.of("u", Uint, "a", newListType(Int), "b", newListType(Int));
+    assertResult(false, types, expression, input, expected);
+    assertResult(true, types, expression, input, expected);
   }
 
   /** {@code expected} is the result, or a part of the message of the expected error. */

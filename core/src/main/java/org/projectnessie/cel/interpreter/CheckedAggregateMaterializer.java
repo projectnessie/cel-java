@@ -31,6 +31,7 @@ import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.ref.ExactAggregateTypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.common.types.traits.Lister;
 
 /** Evaluation-independent checked aggregate materialization selected by the planner. */
 final class CheckedAggregateMaterializer {
@@ -64,6 +65,37 @@ final class CheckedAggregateMaterializer {
   /** Materializes a field value. A null property reads as CEL null, as with other registries. */
   Val materializeField(Object value) {
     return value == null || value == NullT.NullValue ? NullT.NullValue : materialize(value);
+  }
+
+  /**
+   * Returns whether {@code value} is a list representation accepted for this checked list type,
+   * using only its Java class. Mirrors the top-level rules of {@code
+   * TypeAdapterSupport.checkedList}.
+   */
+  boolean acceptsListRepresentation(Object value) {
+    if (value instanceof Val[]) {
+      return false;
+    }
+    if (value instanceof int[] || value instanceof long[] || value instanceof double[]) {
+      Type elementType = checkedType.getListType().getElemType();
+      if (elementType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE) {
+        return false;
+      }
+      Type.PrimitiveType primitive = elementType.getPrimitive();
+      if (value instanceof int[]) {
+        return primitive == Type.PrimitiveType.INT64;
+      }
+      if (value instanceof long[]) {
+        return primitive == Type.PrimitiveType.INT64 || primitive == Type.PrimitiveType.UINT64;
+      }
+      return primitive == Type.PrimitiveType.DOUBLE;
+    }
+    return true;
+  }
+
+  Val materializeListElement(Object value) {
+    Val list = materialize(new Object[] {value});
+    return list instanceof Lister lister ? lister.nativeGetAt(0) : list;
   }
 }
 

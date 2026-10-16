@@ -219,6 +219,71 @@ final class NativeNullIdent extends EvalIdent implements NativeNullCapability {
   }
 }
 
+final class NativeRawIdent extends EvalIdent implements NativeListSourceCapability {
+  NativeRawIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
+  }
+
+  @Override
+  public Object evalRaw(Activation activation) {
+    return resolveRaw(activation);
+  }
+
+  @Override
+  public Val materializeResolvedList(Object value) {
+    return NativeSupport.adapt(adapter, value);
+  }
+
+  @Override
+  public Val materializeResolvedElement(Object value) {
+    return adapter.nativeToValue(value);
+  }
+
+  @Override
+  public boolean exactListSource() {
+    return false;
+  }
+}
+
+final class NativeExactAggregateIdent extends EvalExactAggregateIdent
+    implements NativeListSourceCapability {
+  NativeExactAggregateIdent(
+      long id,
+      String name,
+      TypeAdapter adapter,
+      CheckedAggregateMaterializer materializer,
+      boolean partialEval) {
+    super(id, name, adapter, materializer, partialEval);
+  }
+
+  @Override
+  public Object evalRaw(Activation activation) {
+    return resolveRaw(activation);
+  }
+
+  @Override
+  public Val materializeResolvedList(Object value) {
+    return value instanceof Val val && (isError(val) || isUnknown(val))
+        ? val
+        : materializer.materialize(value);
+  }
+
+  @Override
+  public Val materializeResolvedElement(Object value) {
+    return materializer.materializeListElement(value);
+  }
+
+  @Override
+  public boolean exactListSource() {
+    return true;
+  }
+
+  @Override
+  public boolean directListRepresentation(Object value) {
+    return materializer.acceptsListRepresentation(value);
+  }
+}
+
 class NativeIntBinary extends EvalBinary implements NativeIntCapability {
   private final NativeArithmetic operation;
 

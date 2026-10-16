@@ -47,16 +47,20 @@ import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 import static org.projectnessie.cel.extension.OptionalLib.optionals;
+import static org.projectnessie.cel.interpreter.Activation.newActivation;
 
 import com.google.api.expr.v1alpha1.Constant;
 import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.DynamicMessage;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import java.time.Instant;
+import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -353,6 +357,918 @@ class NativePlanTest {
     assertCurrentPlan(program);
     assertThat(program.eval(Map.of("attrs", Map.of("answer", 50_021L), "key", "answer")).getVal())
         .isEqualTo(intOf(50_021L));
+  }
+
+  static Stream<Evaluation> constantListIndexEvaluations() {
+    Val adaptedList = DefaultTypeAdapter.Instance.nativeToValue(List.of(7L, 50_021L));
+    return Stream.of(
+        new Evaluation("numbers[1]", Map.of("numbers", new long[] {7L, 50_021L, 9L})),
+        new Evaluation("numbers[1]", Map.of("numbers", new int[] {7, 50_021, 9})),
+        new Evaluation(
+            "numbers[1] == target", Map.of("numbers", List.of(7L, 50_021L), "target", 50_021L)),
+        new Evaluation("doubles[1] == -0.0", Map.of("doubles", new double[] {1.0d, -0.0d})),
+        new Evaluation("numbers[-1]", Map.of("numbers", new long[] {7L})),
+        new Evaluation("numbers[3]", Map.of("numbers", new long[] {7L})),
+        new Evaluation("numbers[0]", Map.of("numbers", List.of("wrong element"))),
+        new Evaluation("numbers[0]", Map.of("numbers", "wrong container")),
+        new Evaluation("numbers[0]", Map.of("numbers", newErr("list error"))),
+        new Evaluation("numbers[0]", Map.of("numbers", unknownOf(96L))),
+        new Evaluation("numbers[0]", Map.of()),
+        new Evaluation("numbers[1]", Map.of("numbers", adaptedList)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("constantListIndexEvaluations")
+  void evaluatesConstantListIndexesWithoutPrimitiveArrayBoxing(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> boolListLiteralIndexEvaluations() {
+    return Stream.of(
+        new Evaluation("[true, false, true][0]", Map.of()),
+        new Evaluation("[b, c, true][0]", Map.of("b", true, "c", false)),
+        new Evaluation("[b && true, c || false][1]", Map.of("b", true, "c", false)),
+        new Evaluation("[b, c][1] == true", Map.of("b", false, "c", true)),
+        new Evaluation("[b, c][-1]", Map.of("b", true, "c", false)),
+        new Evaluation("[b, c][2]", Map.of("b", true, "c", false)),
+        new Evaluation("[b, c][0]", Map.of("b", newErr("first"), "c", false)),
+        new Evaluation("[b, c][0]", Map.of("b", unknownOf(80L), "c", false)),
+        new Evaluation(
+            "[b, c][0]", partialVars(Map.of("b", true, "c", false), attributePattern("b"))),
+        new Evaluation("[b, c][0]", Map.of("b", 42L, "c", false)),
+        new Evaluation("[b, c][1]", Map.of("b", 42L, "c", false)),
+        new Evaluation("[b, c][0]", Map.of("b", 42L, "c", newErr("later"))),
+        new Evaluation("[b && true, c][0]", Map.of("b", 42L, "c", false)),
+        new Evaluation("[b, c][0]", Map.of("c", false)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("boolListLiteralIndexEvaluations")
+  void evaluatesCheckedBoolListLiteralIndexesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void boolListLiteralIndexesPreserveConstructionBoundsAndLocalShortCircuiting() {
+    for (String expression : List.of("[b, c][0]", "[b, c][2]", "[b && x > 0, c][0]")) {
+      Programs programs = programs(expression);
+      List<String> nativeOrder = new ArrayList<>();
+      List<String> interpreterOrder = new ArrayList<>();
+
+      assertEquivalent(
+          programs
+              .nativeProgram
+              .eval(orderedBoolListActivation(nativeOrder, false, false))
+              .getVal(),
+          programs
+              .interpreterProgram
+              .eval(orderedBoolListActivation(interpreterOrder, false, false))
+              .getVal());
+      assertThat(nativeOrder).as(expression).containsExactly("b", "c");
+      assertThat(interpreterOrder).as(expression).containsExactly("b", "c");
+    }
+
+    Programs programs = programs("[b, c][0]");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedBoolListActivation(nativeOrder, newErr("first"), false))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedBoolListActivation(interpreterOrder, newErr("first"), false))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("b");
+    assertThat(interpreterOrder).containsExactly("b");
+  }
+
+  static Stream<Evaluation> boolListLiteralSizeEvaluations() {
+    return Stream.of(
+        new Evaluation("size([true, false, true])", Map.of()),
+        new Evaluation("size([b, c, true])", Map.of("b", true, "c", false)),
+        new Evaluation("[b, c, true].size()", Map.of("b", true, "c", false)),
+        new Evaluation("size([b && true, c || false]) + 1", Map.of("b", true, "c", false)),
+        new Evaluation("size([b, c])", Map.of("b", 42L, "c", false)),
+        new Evaluation("size([b, c])", Map.of("b", 42L, "c", newErr("later"))),
+        new Evaluation("size([b, c])", Map.of("b", newErr("first"), "c", false)),
+        new Evaluation("size([b, c])", Map.of("b", unknownOf(81L), "c", false)),
+        new Evaluation(
+            "size([b, c])", partialVars(Map.of("b", true, "c", false), attributePattern("b"))),
+        new Evaluation("size([b && true, c])", Map.of("b", 42L, "c", false)),
+        new Evaluation("size([b, c])", Map.of("c", false)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("boolListLiteralSizeEvaluations")
+  void evaluatesCheckedBoolListLiteralSizesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void boolListLiteralSizePreservesElementEvaluationAndEarlyTermination() {
+    Programs programs = programs("size([b && x > 0, c])");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedBoolListActivation(nativeOrder, false, false)).getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedBoolListActivation(interpreterOrder, false, false))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("b", "c");
+    assertThat(interpreterOrder).containsExactly("b", "c");
+
+    programs = programs("size([b, c])");
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedBoolListActivation(nativeOrder, newErr("first"), false))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedBoolListActivation(interpreterOrder, newErr("first"), false))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("b");
+    assertThat(interpreterOrder).containsExactly("b");
+  }
+
+  static Stream<Evaluation> intListLiteralIndexEvaluations() {
+    return Stream.of(
+        new Evaluation("[x, y, 3][0]", Map.of("x", 50_021L, "y", 7L)),
+        new Evaluation("[x + 1, y + 2, 3][1]", Map.of("x", 40L, "y", 40L)),
+        new Evaluation("[x + 1, y + 2, 3][1] == target", Map.of("x", 40L, "y", 40L, "target", 42L)),
+        new Evaluation("[x, y][-1]", Map.of("x", 1L, "y", 2L)),
+        new Evaluation("[x, y][2]", Map.of("x", 1L, "y", 2L)),
+        new Evaluation("[x, y][0]", Map.of("x", newErr("first"), "y", 2L)),
+        new Evaluation("[x, y][0]", Map.of("x", unknownOf(73L), "y", 2L)),
+        new Evaluation("[x, y][0]", Map.of("x", 1L, "y", newErr("second"))),
+        new Evaluation("[x, y][0]", Map.of("x", 1L, "y", unknownOf(74L))),
+        new Evaluation("[x, y][2]", Map.of("x", newErr("first"), "y", 2L)),
+        new Evaluation("[x, y][0]", partialVars(Map.of("x", 1L, "y", 2L), attributePattern("x"))),
+        new Evaluation("[x, y][0]", Map.of("x", "wrong", "y", 2L)),
+        new Evaluation("[x, y][1]", Map.of("x", "wrong", "y", 2L)),
+        new Evaluation("[x, y][0]", Map.of("x", "wrong", "y", newErr("second"))),
+        new Evaluation("[x, y][0]", Map.of("y", 2L)),
+        new Evaluation("[x + 1, y][1]", Map.of("x", Long.MAX_VALUE, "y", 2L)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("intListLiteralIndexEvaluations")
+  void evaluatesCheckedIntListLiteralIndexesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void intListLiteralIndexesPreserveElementEvaluationAndIndexErrorOrdering() {
+    for (String expression : List.of("[x, y][0]", "[x, y][2]")) {
+      Programs programs = programs(expression);
+      List<String> nativeOrder = new ArrayList<>();
+      List<String> interpreterOrder = new ArrayList<>();
+
+      Val nativeResult =
+          programs.nativeProgram.eval(orderedIntListActivation(nativeOrder, false)).getVal();
+      Val interpreterResult =
+          programs
+              .interpreterProgram
+              .eval(orderedIntListActivation(interpreterOrder, false))
+              .getVal();
+
+      assertEquivalent(nativeResult, interpreterResult);
+      assertThat(nativeOrder).as(expression).containsExactly("x", "y");
+      assertThat(interpreterOrder).as(expression).containsExactly("x", "y");
+    }
+
+    Programs programs = programs("[x, y][0]");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedIntListActivation(nativeOrder, true)).getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedIntListActivation(interpreterOrder, true))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("x");
+    assertThat(interpreterOrder).containsExactly("x");
+  }
+
+  static Stream<Evaluation> doubleListLiteralIndexEvaluations() {
+    return Stream.of(
+        new Evaluation("[d, e, 3.0][0]", Map.of("d", 50_021.25d, "e", 7.5d)),
+        new Evaluation("[d + 1.0, e + 2.0, 3.0][1]", Map.of("d", 40.5d, "e", 40.5d)),
+        new Evaluation("[d + 1.0, e + 2.0, 3.0][1] == 42.5", Map.of("d", 40.5d, "e", 40.5d)),
+        new Evaluation("[d, e][0]", Map.of("d", Double.NaN, "e", 2.0d)),
+        new Evaluation("[d, e][0]", Map.of("d", Double.POSITIVE_INFINITY, "e", 2.0d)),
+        new Evaluation("[d, e][0]", Map.of("d", -0.0d, "e", 2.0d)),
+        new Evaluation("[d, e][-1]", Map.of("d", 1.0d, "e", 2.0d)),
+        new Evaluation("[d, e][2]", Map.of("d", 1.0d, "e", 2.0d)),
+        new Evaluation("[d, e][0]", Map.of("d", newErr("first"), "e", 2.0d)),
+        new Evaluation("[d, e][0]", Map.of("d", unknownOf(74L), "e", 2.0d)),
+        new Evaluation(
+            "[d, e][0]", partialVars(Map.of("d", 1.0d, "e", 2.0d), attributePattern("d"))),
+        new Evaluation("[d, e][0]", Map.of("d", "wrong", "e", 2.0d)),
+        new Evaluation("[d, e][1]", Map.of("d", "wrong", "e", 2.0d)),
+        new Evaluation("[d, e][0]", Map.of("d", "wrong", "e", newErr("second"))),
+        new Evaluation("[d, e][0]", Map.of("e", 2.0d)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("doubleListLiteralIndexEvaluations")
+  void evaluatesCheckedDoubleListLiteralIndexesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void doubleListLiteralIndexesPreserveElementEvaluationAndIndexErrorOrdering() {
+    for (String expression : List.of("[d, e][0]", "[d, e][2]")) {
+      Programs programs = programs(expression);
+      List<String> nativeOrder = new ArrayList<>();
+      List<String> interpreterOrder = new ArrayList<>();
+
+      assertEquivalent(
+          programs
+              .nativeProgram
+              .eval(orderedDoubleListActivation(nativeOrder, 1.0d, 2.0d))
+              .getVal(),
+          programs
+              .interpreterProgram
+              .eval(orderedDoubleListActivation(interpreterOrder, 1.0d, 2.0d))
+              .getVal());
+      assertThat(nativeOrder).as(expression).containsExactly("d", "e");
+      assertThat(interpreterOrder).as(expression).containsExactly("d", "e");
+    }
+
+    Programs programs = programs("[d, e][1]");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedDoubleListActivation(nativeOrder, "wrong", 2.0d))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedDoubleListActivation(interpreterOrder, "wrong", 2.0d))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("d", "e");
+    assertThat(interpreterOrder).containsExactly("d", "e");
+
+    programs = programs("[d, e][0]");
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedDoubleListActivation(nativeOrder, newErr("first"), 2.0d))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedDoubleListActivation(interpreterOrder, newErr("first"), 2.0d))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("d");
+    assertThat(interpreterOrder).containsExactly("d");
+  }
+
+  static Stream<Evaluation> intListLiteralSizeEvaluations() {
+    return Stream.of(
+        new Evaluation("size([1, 2, 3])", Map.of()),
+        new Evaluation("size([x, y, 3])", Map.of("x", 50_021L, "y", 7L)),
+        new Evaluation("[x, y, 3].size()", Map.of("x", 50_021L, "y", 7L)),
+        new Evaluation("size([x, y]) + 1", Map.of("x", 50_021L, "y", 7L)),
+        new Evaluation(
+            "size([x + 1, y + 2, 3]) == target", Map.of("x", 40L, "y", 40L, "target", 3L)),
+        new Evaluation("size([x, y])", Map.of("x", newErr("first"), "y", 2L)),
+        new Evaluation("size([x, y])", Map.of("x", unknownOf(73L), "y", 2L)),
+        new Evaluation("size([x, y])", Map.of("x", 1L, "y", newErr("second"))),
+        new Evaluation("size([x, y])", Map.of("x", 1L, "y", unknownOf(74L))),
+        new Evaluation(
+            "size([x, y])", partialVars(Map.of("x", 1L, "y", 2L), attributePattern("x"))),
+        new Evaluation("size([x, y])", Map.of("x", "wrong", "y", 2L)),
+        new Evaluation("size([x, y])", Map.of("x", "wrong", "y", newErr("second"))),
+        new Evaluation("size([x, y])", Map.of("y", 2L)),
+        new Evaluation("size([x + 1, y])", Map.of("x", Long.MAX_VALUE, "y", 2L)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("intListLiteralSizeEvaluations")
+  void evaluatesCheckedIntListLiteralSizesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void intListLiteralSizePreservesElementEvaluationAndEarlyTermination() {
+    Programs programs = programs("size([x, y])");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedIntListActivation(nativeOrder, false)).getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedIntListActivation(interpreterOrder, false))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("x", "y");
+    assertThat(interpreterOrder).containsExactly("x", "y");
+
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs.nativeProgram.eval(orderedIntListActivation(nativeOrder, true)).getVal(),
+        programs
+            .interpreterProgram
+            .eval(orderedIntListActivation(interpreterOrder, true))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("x");
+    assertThat(interpreterOrder).containsExactly("x");
+  }
+
+  static Stream<Evaluation> doubleListLiteralSizeEvaluations() {
+    return Stream.of(
+        new Evaluation("size([1.0, 2.0, 3.0])", Map.of()),
+        new Evaluation("size([d, e, 3.0])", Map.of("d", 50_021.25d, "e", 7.5d)),
+        new Evaluation("[d, e, 3.0].size()", Map.of("d", 50_021.25d, "e", 7.5d)),
+        new Evaluation("size([d, e]) + 1", Map.of("d", Double.NaN, "e", -0.0d)),
+        new Evaluation("size([d, e])", Map.of("d", newErr("first"), "e", 2.0d)),
+        new Evaluation("size([d, e])", Map.of("d", unknownOf(75L), "e", 2.0d)),
+        new Evaluation(
+            "size([d, e])", partialVars(Map.of("d", 1.0d, "e", 2.0d), attributePattern("d"))),
+        new Evaluation("size([d, e])", Map.of("d", "wrong", "e", 2.0d)),
+        new Evaluation("size([d, e])", Map.of("d", "wrong", "e", newErr("second"))),
+        new Evaluation("size([d + 1.0, e])", Map.of("d", "wrong", "e", 2.0d)),
+        new Evaluation("size([d, e])", Map.of("e", 2.0d)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("doubleListLiteralSizeEvaluations")
+  void evaluatesCheckedDoubleListLiteralSizesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> stringListLiteralIndexEvaluations() {
+    return Stream.of(
+        new Evaluation("[s, key, 'last'][0]", Map.of("s", "cel", "key", "other")),
+        new Evaluation("[s, key, 'last'][1]", Map.of("s", "zero", "key", "cel")),
+        new Evaluation("[s + '-suffix', key][0]", Map.of("s", "cel", "key", "other")),
+        new Evaluation(
+            "[s, key][1] == wordTarget", Map.of("s", "zero", "key", "cel", "wordTarget", "cel")),
+        new Evaluation("[s, key][0]", Map.of("s", stringOf(null), "key", "cel")),
+        new Evaluation("[s, key][1]", Map.of("s", stringOf(null), "key", "cel")),
+        new Evaluation("[s, key][0]", Map.of("s", 42L, "key", "cel")),
+        new Evaluation("[s, key][1]", Map.of("s", 42L, "key", "cel")),
+        new Evaluation("[s, key][0]", Map.of("s", 42L, "key", newErr("later"))),
+        new Evaluation("[s, key][0]", Map.of("s", newErr("first"), "key", "cel")),
+        new Evaluation("[s, key][0]", Map.of("s", unknownOf(78L), "key", "cel")),
+        new Evaluation(
+            "[s, key][0]", partialVars(Map.of("s", "cel", "key", "other"), attributePattern("s"))),
+        new Evaluation("[s, key][-1]", Map.of("s", "cel", "key", "other")),
+        new Evaluation("[s, key][2]", Map.of("s", "cel", "key", "other")),
+        new Evaluation("[s + '-suffix', key][0]", Map.of("s", 42L, "key", "other")),
+        new Evaluation("[s, key][0]", Map.of("key", "cel")));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("stringListLiteralIndexEvaluations")
+  void evaluatesCheckedStringListLiteralIndexesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void stringListLiteralIndexesPreserveConstructionAndBoundsOrdering() {
+    for (String expression : List.of("[s, key][0]", "[s, key][2]")) {
+      Programs programs = programs(expression);
+      List<String> nativeOrder = new ArrayList<>();
+      List<String> interpreterOrder = new ArrayList<>();
+
+      assertEquivalent(
+          programs
+              .nativeProgram
+              .eval(
+                  orderedStringListLiteralMembershipActivation(
+                      nativeOrder, "unused", "cel", "other"))
+              .getVal(),
+          programs
+              .interpreterProgram
+              .eval(
+                  orderedStringListLiteralMembershipActivation(
+                      interpreterOrder, "unused", "cel", "other"))
+              .getVal());
+      assertThat(nativeOrder).as(expression).containsExactly("s", "key");
+      assertThat(interpreterOrder).as(expression).containsExactly("s", "key");
+    }
+
+    Programs programs = programs("[s, key][1]");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedStringListLiteralMembershipActivation(nativeOrder, "unused", 42L, "cel"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "unused", 42L, "cel"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("s", "key");
+    assertThat(interpreterOrder).containsExactly("s", "key");
+
+    programs = programs("[s, key][0]");
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    nativeOrder, "unused", newErr("first"), "other"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "unused", newErr("first"), "other"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("s");
+    assertThat(interpreterOrder).containsExactly("s");
+  }
+
+  @Test
+  void nullBackedStringLiteralIndexOperationsUseTheCurrentCompatibilityPath() {
+    Programs programs = programs("[s, key][0] + '-suffix'");
+    Object input = Map.of("s", stringOf(null), "key", "other");
+
+    Val nativeResult = programs.nativeProgram.eval(input).getVal();
+    Val interpreterResult = programs.interpreterProgram.eval(input).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(nativeResult).isEqualTo(stringOf("null-suffix"));
+  }
+
+  static Stream<Evaluation> stringListLiteralSizeEvaluations() {
+    return Stream.of(
+        new Evaluation("size(['zero', 'cel', 'last'])", Map.of()),
+        new Evaluation("['zero', 'cel', 'last'].size()", Map.of()),
+        new Evaluation("size([s, key, 'last'])", Map.of("s", "zero", "key", "cel")),
+        new Evaluation("[s, key, 'last'].size()", Map.of("s", "zero", "key", "cel")),
+        new Evaluation("size([s, key]) + 1", Map.of("s", stringOf(null), "key", "cel")),
+        new Evaluation("size([s, key])", Map.of("s", 42L, "key", "cel")),
+        new Evaluation("size([s, key])", Map.of("s", 42L, "key", newErr("later"))),
+        new Evaluation("size([s, key])", Map.of("s", newErr("first"), "key", "cel")),
+        new Evaluation("size([s, key])", Map.of("s", unknownOf(79L), "key", "cel")),
+        new Evaluation(
+            "size([s, key])",
+            partialVars(Map.of("s", "zero", "key", "cel"), attributePattern("s"))),
+        new Evaluation("size([s + '-suffix', key])", Map.of("s", 42L, "key", "cel")),
+        new Evaluation("size([s, key])", Map.of("key", "cel")));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("stringListLiteralSizeEvaluations")
+  void evaluatesCheckedStringListLiteralSizesWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void stringListLiteralSizePreservesElementEvaluationAndEarlyTermination() {
+    Programs programs = programs("size([s, key])");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(nativeOrder, "unused", "zero", "cel"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "unused", "zero", "cel"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("s", "key");
+    assertThat(interpreterOrder).containsExactly("s", "key");
+
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    nativeOrder, "unused", newErr("first"), "cel"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "unused", newErr("first"), "cel"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("s");
+    assertThat(interpreterOrder).containsExactly("s");
+  }
+
+  @Test
+  void unsupportedScalarListLiteralShapesFallBack() {
+    for (String expression :
+        List.of(
+            "[x, y]",
+            "[x, y][target]",
+            "[x, y][4294967296]",
+            "[b, c]",
+            "[x, y] == [x, y]",
+            "[d, e]",
+            "['a', 'b']")) {
+      Ast ast = compile(expression);
+      Prog program = (Prog) env.program(ast);
+      assertCurrentPlan(program, expression);
+    }
+
+    for (String expression : List.of("[null][0]", "size([null])", "[null].size()")) {
+      Ast ast = compile(expression);
+      Prog program = (Prog) env.program(ast);
+      Prog established = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+      assertEstablishedRoot(
+          program, expression.contains("[0]") ? "EvalAttr" : "EvalUnary", expression);
+      assertEquivalent(program.eval(Map.of()).getVal(), established.eval(Map.of()).getVal());
+    }
+
+    Env optionalEnv =
+        newEnv(
+            optionals(),
+            declarations(
+                Decls.newVar("x", Decls.Int),
+                Decls.newVar("b", Decls.Bool),
+                Decls.newVar("wordTarget", Decls.String)));
+    Ast optionalAst = compile(optionalEnv, "[?optional.of(x), 2][0]");
+    Prog optionalProgram = (Prog) optionalEnv.program(optionalAst);
+    assertEstablishedRoot(optionalProgram, "EvalAttr", optionalAst.toString());
+
+    Ast optionalSizeAst = compile(optionalEnv, "size([?optional.of(x), 2])");
+    Prog optionalSizeProgram = (Prog) optionalEnv.program(optionalSizeAst);
+    assertEstablishedRoot(optionalSizeProgram, "EvalUnary", optionalSizeAst.toString());
+
+    Ast optionalReceiverSizeAst = compile(optionalEnv, "[?optional.of(x), 2].size()");
+    Prog optionalReceiverSizeProgram = (Prog) optionalEnv.program(optionalReceiverSizeAst);
+    assertEstablishedRoot(
+        optionalReceiverSizeProgram, "EvalUnary", optionalReceiverSizeAst.toString());
+
+    Ast optionalMembershipAst = compile(optionalEnv, "wordTarget in [?optional.of('cel'), 'last']");
+    Prog optionalMembershipProgram = (Prog) optionalEnv.program(optionalMembershipAst);
+    assertEstablishedRoot(
+        optionalMembershipProgram, "EvalBinary", optionalMembershipAst.toString());
+
+    Ast optionalStringIndexAst = compile(optionalEnv, "[?optional.of(wordTarget), 'last'][0]");
+    Prog optionalStringIndexProgram = (Prog) optionalEnv.program(optionalStringIndexAst);
+    assertEstablishedRoot(
+        optionalStringIndexProgram, "EvalAttr", optionalStringIndexAst.toString());
+
+    Ast optionalStringSizeAst = compile(optionalEnv, "size([?optional.of(wordTarget), 'last'])");
+    Prog optionalStringSizeProgram = (Prog) optionalEnv.program(optionalStringSizeAst);
+    assertEstablishedRoot(optionalStringSizeProgram, "EvalUnary", optionalStringSizeAst.toString());
+
+    Ast optionalBoolIndexAst = compile(optionalEnv, "[?optional.of(b), true][0]");
+    Prog optionalBoolIndexProgram = (Prog) optionalEnv.program(optionalBoolIndexAst);
+    assertEstablishedRoot(optionalBoolIndexProgram, "EvalAttr", optionalBoolIndexAst.toString());
+
+    Ast optionalBoolSizeAst = compile(optionalEnv, "size([?optional.of(b), true])");
+    Prog optionalBoolSizeProgram = (Prog) optionalEnv.program(optionalBoolSizeAst);
+    assertEstablishedRoot(optionalBoolSizeProgram, "EvalUnary", optionalBoolSizeAst.toString());
+
+    Ast optionalBoolReceiverSizeAst = compile(optionalEnv, "[?optional.of(b), true].size()");
+    Prog optionalBoolReceiverSizeProgram = (Prog) optionalEnv.program(optionalBoolReceiverSizeAst);
+    assertEstablishedRoot(
+        optionalBoolReceiverSizeProgram, "EvalUnary", optionalBoolReceiverSizeAst.toString());
+  }
+
+  static Stream<Evaluation> constantStringListIndexEvaluations() {
+    String[] raw = {"zero", "cel", null};
+    Val adapted = DefaultTypeAdapter.Instance.nativeToValue(raw);
+    Val adaptedValues =
+        DefaultTypeAdapter.Instance.nativeToValue(
+            new Val[] {stringOf("zero"), stringOf("cel"), stringOf(null)});
+    List<Object> javaNull = new ArrayList<>();
+    javaNull.add("zero");
+    javaNull.add(null);
+    return Stream.of(
+        new Evaluation("words[1]", Map.of("words", raw)),
+        new Evaluation("words[1] == wordTarget", Map.of("words", raw, "wordTarget", "cel")),
+        new Evaluation("words[1] + '!'", Map.of("words", raw)),
+        new Evaluation("words[1] < 'zzz'", Map.of("words", raw)),
+        new Evaluation("true ? words[1] : 'unused'", Map.of("words", raw)),
+        new Evaluation("words[2]", Map.of("words", raw)),
+        new Evaluation("words[2] + ' suffix'", Map.of("words", raw)),
+        new Evaluation("true ? words[2] : 'unused'", Map.of("words", raw)),
+        new Evaluation("words[1]", Map.of("words", List.of("zero", "cel"))),
+        new Evaluation("words[1]", Map.of("words", adapted)),
+        new Evaluation("words[1]", Map.of("words", adaptedValues)),
+        new Evaluation("words[2]", Map.of("words", adaptedValues)),
+        new Evaluation("words[1]", Map.of("words", javaNull)),
+        new Evaluation("words[-1]", Map.of("words", raw)),
+        new Evaluation("words[3]", Map.of("words", raw)),
+        new Evaluation("words[0]", Map.of("words", List.of(42L))),
+        new Evaluation("words[0]", Map.of("words", "wrong container")),
+        new Evaluation("words[0]", Map.of("words", newErr("list error"))),
+        new Evaluation("words[0]", Map.of("words", unknownOf(97L))),
+        new Evaluation("words[0]", Map.of()));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("constantStringListIndexEvaluations")
+  void evaluatesConstantStringListIndexesLikeTheExistingInterpreter(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> listMembershipEvaluations() {
+    String[] rawWords = {"zero", "cel", null, "last"};
+    Val adaptedWords = DefaultTypeAdapter.Instance.nativeToValue(rawWords);
+    Map<String, Object> nullList = new java.util.HashMap<>();
+    nullList.put("wordTarget", "cel");
+    nullList.put("words", null);
+    return Stream.of(
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "zero", "words", rawWords)),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "cel", "words", rawWords)),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "absent", "words", rawWords)),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", "absent", "words", adaptedWords)),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", "cel", "words", List.of("zero", "cel"))),
+        new Evaluation(
+            "wordTarget in words",
+            Map.of("wordTarget", "absent", "words", List.of("zero", newErr("element")))),
+        new Evaluation(
+            "wordTarget in words",
+            Map.of("wordTarget", "absent", "words", List.of("zero", unknownOf(71L)))),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "cel", "words", List.of())),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", "cel", "words", "wrong container")),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", "cel", "words", newErr("list error"))),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "cel", "words", unknownOf(72L))),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", 42L, "words", rawWords)),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", newErr("needle"), "words", rawWords)),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", newErr("needle"), "words", newErr("list"))),
+        new Evaluation(
+            "wordTarget in words", Map.of("wordTarget", unknownOf(73L), "words", newErr("list"))),
+        new Evaluation("wordTarget in words", nullList),
+        new Evaluation("wordTarget in words", Map.of("wordTarget", "cel")),
+        new Evaluation(
+            "wordTarget in words",
+            partialVars(
+                Map.of("wordTarget", "cel", "words", rawWords), attributePattern("wordTarget"))),
+        new Evaluation(
+            "wordTarget in words",
+            partialVars(
+                Map.of("wordTarget", "cel", "words", rawWords), attributePattern("words"))));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("listMembershipEvaluations")
+  void evaluatesListMembershipLikeTheExistingInterpreter(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  static Stream<Evaluation> stringListLiteralMembershipEvaluations() {
+    return Stream.of(
+        new Evaluation("'cel' in ['zero', 'cel', 'last']", Map.of()),
+        new Evaluation("wordTarget in []", Map.of("wordTarget", "cel")),
+        new Evaluation("wordTarget in ['zero', 'cel']", Map.of("wordTarget", "cel")),
+        new Evaluation("wordTarget in ['zero', 'cel']", Map.of("wordTarget", "absent")),
+        new Evaluation(
+            "wordTarget in [s, key, 'last']",
+            Map.of("wordTarget", "cel", "s", "zero", "key", "cel")),
+        new Evaluation(
+            "wordTarget in [s + '-suffix', key]",
+            Map.of("wordTarget", "cel-suffix", "s", "cel", "key", "last")),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", "cel", "s", newErr("first"), "key", "cel")),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", "cel", "s", unknownOf(76L), "key", "cel")),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            partialVars(
+                Map.of("wordTarget", "cel", "s", "zero", "key", "cel"), attributePattern("s"))),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", "cel", "s", "cel", "key", newErr("later"))),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", newErr("needle"), "s", "zero", "key", newErr("list"))),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", unknownOf(77L), "s", "zero", "key", newErr("list"))),
+        new Evaluation("wordTarget in [s]", Map.of("wordTarget", 42L, "s", 42L)),
+        new Evaluation("wordTarget in [s, 'cel']", Map.of("wordTarget", "cel", "s", 42L)),
+        new Evaluation(
+            "wordTarget in [s, 'last']", Map.of("wordTarget", "cel", "s", stringOf(null))),
+        new Evaluation(
+            "wordTarget in [s, key]",
+            Map.of("wordTarget", 42L, "s", "zero", "key", newErr("list"))),
+        new Evaluation("wordTarget in [s + '-suffix']", Map.of("wordTarget", "cel", "s", 42L)),
+        new Evaluation("wordTarget in [s]", Map.of("wordTarget", "cel")),
+        new Evaluation(
+            "wordTarget in [s]",
+            partialVars(Map.of("wordTarget", "cel", "s", "cel"), attributePattern("wordTarget"))));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("stringListLiteralMembershipEvaluations")
+  void evaluatesStringListLiteralMembershipWithoutMaterializingTheList(Evaluation evaluation) {
+    assertExpression(evaluation.expression(), evaluation.input());
+  }
+
+  @Test
+  void stringListLiteralMembershipPreservesConstructionAndOperandOrdering() {
+    Programs programs = programs("wordTarget in [s, key]");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(orderedStringListLiteralMembershipActivation(nativeOrder, "cel", "cel", "last"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "cel", "cel", "last"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("wordTarget", "s", "key");
+    assertThat(interpreterOrder).containsExactly("wordTarget", "s", "key");
+
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    nativeOrder, newErr("needle"), "zero", "last"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, newErr("needle"), "zero", "last"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("wordTarget", "s", "key");
+    assertThat(interpreterOrder).containsExactly("wordTarget", "s", "key");
+
+    nativeOrder.clear();
+    interpreterOrder.clear();
+    assertEquivalent(
+        programs
+            .nativeProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    nativeOrder, "cel", newErr("first"), "last"))
+            .getVal(),
+        programs
+            .interpreterProgram
+            .eval(
+                orderedStringListLiteralMembershipActivation(
+                    interpreterOrder, "cel", newErr("first"), "last"))
+            .getVal());
+    assertThat(nativeOrder).containsExactly("wordTarget", "s");
+    assertThat(interpreterOrder).containsExactly("wordTarget", "s");
+  }
+
+  @Test
+  void nullBackedStringNeedleUsesTheCurrentLiteralMembershipCompatibilityPath() {
+    Programs programs = programs("wordTarget in [s, 'cel']");
+    Object input = Map.of("wordTarget", stringOf(null), "s", "zero");
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isNotNull();
+    assertThat(interpreterFailure).isNotNull();
+    assertThat(nativeFailure.getClass()).isEqualTo(interpreterFailure.getClass());
+    assertThat(nativeFailure.getMessage()).isEqualTo(interpreterFailure.getMessage());
+  }
+
+  @Test
+  void listMembershipEvaluatesBothOperandsFromLeftToRight() {
+    Programs programs = programs("wordTarget in words");
+    List<String> nativeOrder = new ArrayList<>();
+    List<String> interpreterOrder = new ArrayList<>();
+
+    Val nativeResult =
+        programs.nativeProgram.eval(orderedMembershipActivation(nativeOrder)).getVal();
+    Val interpreterResult =
+        programs.interpreterProgram.eval(orderedMembershipActivation(interpreterOrder)).getVal();
+
+    assertEquivalent(nativeResult, interpreterResult);
+    assertThat(nativeOrder).containsExactly("wordTarget", "words");
+    assertThat(interpreterOrder).containsExactly("wordTarget", "words");
+  }
+
+  @Test
+  void nullBackedStringNeedleUsesTheCurrentCompatibilityPath() {
+    Programs programs = programs("wordTarget in words");
+    Object input = Map.of("wordTarget", stringOf(null), "words", new String[] {"zero", null});
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isNotNull();
+    assertThat(interpreterFailure).isNotNull();
+    assertThat(nativeFailure.getClass()).isEqualTo(interpreterFailure.getClass());
+    assertThat(nativeFailure.getMessage()).isEqualTo(interpreterFailure.getMessage());
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @ValueSource(strings = {"words[1] == 'value'", "words[1] < 'value'"})
+  void nullBackedStringListOperationsUseTheCurrentCompatibilityPath(String expression) {
+    Programs programs = programs(expression);
+    Object input = Map.of("words", new String[] {"zero", null});
+
+    Throwable nativeFailure = catchThrowable(() -> programs.nativeProgram.eval(input));
+    Throwable interpreterFailure = catchThrowable(() -> programs.interpreterProgram.eval(input));
+
+    assertThat(nativeFailure).isNotNull();
+    assertThat(interpreterFailure).isNotNull();
+    assertThat(nativeFailure.getClass()).isEqualTo(interpreterFailure.getClass());
+    assertThat(nativeFailure.getMessage()).isEqualTo(interpreterFailure.getMessage());
+  }
+
+  @Test
+  void constantListIndexesResolveEachOperandOnce() {
+    assertResolutionCounts(
+        "numbers[1] == target",
+        Map.of("numbers", new long[] {7L, 50_021L}, "target", 50_021L),
+        Map.of("numbers", 1, "target", 1));
+    assertResolutionCounts(
+        "words[1] == wordTarget",
+        Map.of("words", new String[] {"zero", "cel"}, "wordTarget", "cel"),
+        Map.of("words", 1, "wordTarget", 1));
+  }
+
+  @Test
+  void listIndexesPreservePartialMatchingAndDynamicIndexesUseIntegratedSources() {
+    Ast ast = compile("numbers[1] == target");
+    Prog nativeProgram = (Prog) env.program(ast);
+    Interpretable current = undecoratedCurrent(nativeProgram, ast);
+    Object input =
+        partialVars(
+            Map.of("numbers", new long[] {7L, 50_021L}, "target", 50_021L),
+            attributePattern("numbers").qualInt(1L));
+
+    assertIntegratedPlan(nativeProgram, "numbers[1] == target");
+    assertEquivalent(nativeProgram.eval(input).getVal(), current.eval(newActivation(input)));
+
+    Prog dynamic = (Prog) env.program(compile("numbers[x]"));
+    assertIntegratedPlan(dynamic, "numbers[x]");
+
+    for (String expression : List.of("numbers[4294967296]", "numbers[-4294967297]")) {
+      Prog outOfIntRange = (Prog) env.program(compile(expression));
+      assertCurrentPlan(outOfIntRange, expression);
+    }
+
+    Ast stringAst = compile("words[1] == wordTarget");
+    Prog stringNative = (Prog) env.program(stringAst);
+    Interpretable stringCurrent = undecoratedCurrent(stringNative, stringAst);
+    Object stringInput =
+        partialVars(
+            Map.of("words", new String[] {"zero", "cel"}, "wordTarget", "cel"),
+            attributePattern("words").qualInt(1L));
+
+    assertIntegratedPlan(stringNative, "words[1] == wordTarget");
+    assertEquivalent(
+        stringNative.eval(stringInput).getVal(), stringCurrent.eval(newActivation(stringInput)));
+  }
+
+  @Test
+  void unsupportedMembershipShapesFallBack() {
+    Env boolListEnv =
+        newEnv(
+            declarations(
+                Decls.newVar("needle", Decls.Bool),
+                Decls.newVar("values", Decls.newListType(Decls.Bool))));
+    for (String expression :
+        List.of(
+            "target in numbers",
+            "d in doubles",
+            "target in [1, 2]",
+            "target in (b ? numbers : numbers)",
+            "key in labels")) {
+      Ast ast = compile(expression);
+      Prog program = (Prog) env.program(ast);
+      assertCurrentPlan(program, expression);
+    }
+    Ast boolAst = compile(boolListEnv, "needle in values");
+    Prog boolProgram = (Prog) boolListEnv.program(boolAst);
+    assertCurrentPlan(boolProgram);
   }
 
   @TestFactory
@@ -731,6 +1647,150 @@ class NativePlanTest {
 
     assertCurrentPlan(program);
     assertThat(program.eval(Map.of("x", 40L)).getVal().intValue()).isEqualTo(42L);
+  }
+
+  @Test
+  void scalarAdapterCapabilityDoesNotImplyPrimitiveArraySemantics() {
+    StandardScalarTypeAdapter scalarOnlyAdapter =
+        value ->
+            value instanceof long[] || value instanceof String[]
+                ? newErr("custom primitive array")
+                : DefaultTypeAdapter.Instance.nativeToValue(value);
+    Env adapterEnv =
+        newEnv(
+            customTypeAdapter(scalarOnlyAdapter),
+            declarations(
+                Decls.newVar("b", Decls.Bool),
+                Decls.newVar("d", Decls.Double),
+                Decls.newVar("numbers", Decls.newListType(Decls.Int)),
+                Decls.newVar("wordTarget", Decls.String),
+                Decls.newVar("words", Decls.newListType(Decls.String))));
+    Ast ast = compile(adapterEnv, "numbers[0]");
+    Prog nativeProgram = (Prog) adapterEnv.program(ast);
+    Interpretable current = undecoratedCurrent(nativeProgram, ast);
+    Object input = Map.of("numbers", new long[] {50_021L});
+
+    assertCurrentPlan(nativeProgram, "numbers[0]");
+    assertEquivalent(nativeProgram.eval(input).getVal(), current.eval(newActivation(input)));
+
+    Ast membershipAst = compile(adapterEnv, "wordTarget in words");
+    Prog membershipProgram = (Prog) adapterEnv.program(membershipAst);
+    Interpretable currentMembership = undecoratedCurrent(membershipProgram, membershipAst);
+    Object membershipInput = Map.of("wordTarget", "cel", "words", new String[] {"cel"});
+    assertCurrentPlan(membershipProgram, "wordTarget in words");
+    assertEquivalent(
+        membershipProgram.eval(membershipInput).getVal(),
+        currentMembership.eval(newActivation(membershipInput)));
+
+    Ast literalIndexAst = compile(adapterEnv, "[1, 2][0]");
+    Prog literalIndexProgram = (Prog) adapterEnv.program(literalIndexAst);
+    assertEstablishedRoot(literalIndexProgram, "EvalAttr", "scalar-only adapter literal index");
+
+    Ast literalSizeAst = compile(adapterEnv, "size([1, 2])");
+    Prog literalSizeProgram = (Prog) adapterEnv.program(literalSizeAst);
+    assertEstablishedRoot(literalSizeProgram, "EvalUnary", "scalar-only adapter literal size");
+
+    Ast doubleLiteralIndexAst = compile(adapterEnv, "[d, 2.0][0]");
+    Prog doubleLiteralIndexProgram = (Prog) adapterEnv.program(doubleLiteralIndexAst);
+    assertEstablishedRoot(
+        doubleLiteralIndexProgram, "EvalAttr", "scalar-only adapter double literal index");
+
+    Ast receiverLiteralSizeAst = compile(adapterEnv, "[1, 2].size()");
+    Prog receiverLiteralSizeProgram = (Prog) adapterEnv.program(receiverLiteralSizeAst);
+    assertEstablishedRoot(
+        receiverLiteralSizeProgram, "EvalUnary", "scalar-only adapter receiver literal size");
+
+    Ast literalMembershipAst = compile(adapterEnv, "wordTarget in ['cel']");
+    Prog literalMembershipProgram = (Prog) adapterEnv.program(literalMembershipAst);
+    assertEstablishedRoot(
+        literalMembershipProgram, "EvalBinary", "scalar-only adapter literal membership");
+
+    Ast stringLiteralIndexAst = compile(adapterEnv, "['cel'][0]");
+    Prog stringLiteralIndexProgram = (Prog) adapterEnv.program(stringLiteralIndexAst);
+    assertEstablishedRoot(
+        stringLiteralIndexProgram, "EvalAttr", "scalar-only adapter string literal index");
+
+    Ast stringLiteralSizeAst = compile(adapterEnv, "size(['cel'])");
+    Prog stringLiteralSizeProgram = (Prog) adapterEnv.program(stringLiteralSizeAst);
+    assertEstablishedRoot(
+        stringLiteralSizeProgram, "EvalUnary", "scalar-only adapter string literal size");
+
+    Ast stringLiteralReceiverSizeAst = compile(adapterEnv, "['cel'].size()");
+    Prog stringLiteralReceiverSizeProgram = (Prog) adapterEnv.program(stringLiteralReceiverSizeAst);
+    assertEstablishedRoot(
+        stringLiteralReceiverSizeProgram,
+        "EvalUnary",
+        "scalar-only adapter string literal receiver size");
+
+    Ast boolLiteralIndexAst = compile(adapterEnv, "[b, true][0]");
+    Prog boolLiteralIndexProgram = (Prog) adapterEnv.program(boolLiteralIndexAst);
+    assertEstablishedRoot(
+        boolLiteralIndexProgram, "EvalAttr", "scalar-only adapter boolean literal index");
+
+    Ast boolLiteralSizeAst = compile(adapterEnv, "size([b, true])");
+    Prog boolLiteralSizeProgram = (Prog) adapterEnv.program(boolLiteralSizeAst);
+    assertEstablishedRoot(
+        boolLiteralSizeProgram, "EvalUnary", "scalar-only adapter boolean literal size");
+
+    Ast boolLiteralReceiverSizeAst = compile(adapterEnv, "[b, true].size()");
+    Prog boolLiteralReceiverSizeProgram = (Prog) adapterEnv.program(boolLiteralReceiverSizeAst);
+    assertEstablishedRoot(
+        boolLiteralReceiverSizeProgram,
+        "EvalUnary",
+        "scalar-only adapter boolean literal receiver size");
+
+    Ast mappedSizeAst = compile(adapterEnv, "size(numbers.map(value, value + 1))");
+    Prog mappedSizeProgram = (Prog) adapterEnv.program(mappedSizeAst);
+    assertCurrentPlan(mappedSizeProgram, "scalar-only adapter mapped size");
+    assertEquivalent(
+        mappedSizeProgram.eval(input).getVal(),
+        undecoratedCurrent(mappedSizeProgram, mappedSizeAst).eval(newActivation(input)));
+
+    Ast mappedIndexAst = compile(adapterEnv, "numbers.map(value, value + 1)[0]");
+    Prog mappedIndexProgram = (Prog) adapterEnv.program(mappedIndexAst);
+    assertCurrentPlan(mappedIndexProgram, "scalar-only adapter mapped index");
+    assertEquivalent(
+        mappedIndexProgram.eval(input).getVal(),
+        undecoratedCurrent(mappedIndexProgram, mappedIndexAst).eval(newActivation(input)));
+
+    Ast mappedMembershipAst = compile(adapterEnv, "wordTarget in words.map(value, value)");
+    Prog mappedMembershipProgram = (Prog) adapterEnv.program(mappedMembershipAst);
+    assertCurrentPlan(mappedMembershipProgram, "scalar-only adapter mapped membership");
+    assertEquivalent(
+        mappedMembershipProgram.eval(membershipInput).getVal(),
+        undecoratedCurrent(mappedMembershipProgram, mappedMembershipAst)
+            .eval(newActivation(membershipInput)));
+
+    Ast mappedQuantifierAst =
+        compile(adapterEnv, "numbers.map(value, value + 1).exists(mapped, mapped == 2)");
+    Prog mappedQuantifierProgram = (Prog) adapterEnv.program(mappedQuantifierAst);
+    assertCurrentPlan(mappedQuantifierProgram, "scalar-only adapter mapped quantifier");
+    assertEquivalent(
+        mappedQuantifierProgram.eval(input).getVal(),
+        undecoratedCurrent(mappedQuantifierProgram, mappedQuantifierAst)
+            .eval(newActivation(input)));
+  }
+
+  @Test
+  void topLevelListIndexesPreservePresentNullSourcesAndTypedSlowPaths() {
+    Map<String, Object> nullNumbers = new java.util.HashMap<>();
+    nullNumbers.put("numbers", null);
+    assertExpression("numbers[0]", nullNumbers);
+
+    Env typedListEnv =
+        newEnv(
+            declarations(
+                Decls.newVar("flags", Decls.newListType(Decls.Bool)),
+                Decls.newVar("nulls", Decls.newListType(Decls.Null))));
+    for (Evaluation evaluation :
+        List.of(
+            new Evaluation("flags[0]", Map.of("flags", List.of(42L))),
+            new Evaluation("nulls[0]", Map.of("nulls", List.of("not null"))))) {
+      Programs programs = programs(typedListEnv, evaluation.expression());
+      assertEquivalent(
+          programs.nativeProgram.eval(evaluation.input()).getVal(),
+          programs.interpreterProgram.eval(evaluation.input()).getVal());
+    }
   }
 
   @ParameterizedTest
@@ -1305,6 +2365,32 @@ class NativePlanTest {
   }
 
   @Test
+  void exceptionsFromHostCollectionsAreErrorsThatLogicalOperatorsAbsorb() {
+    Collection<Object> closed =
+        new AbstractCollection<>() {
+          @Override
+          public Iterator<Object> iterator() {
+            throw new IllegalStateException("closed");
+          }
+
+          @Override
+          public int size() {
+            return 3;
+          }
+        };
+    Env listEnv = newEnv(declarations(Decls.newVar("xs", Decls.newListType(Decls.Int))));
+    for (String expression :
+        List.of("size(xs) == 3 || true", "xs.exists(x, x == 0) || true", "xs[0] == 0 || true")) {
+      Ast ast = compile(listEnv, expression);
+      for (EvalOption[] options : new EvalOption[][] {{}, {OptOptimize}, {OptDisableNativeEval}}) {
+        assertThat(listEnv.program(ast, evalOptions(options)).eval(Map.of("xs", closed)).getVal())
+            .as("%s with %s", expression, Arrays.toString(options))
+            .isSameAs(True);
+      }
+    }
+  }
+
+  @Test
   void emptySortedMapsAcceptKeysOfEveryType() {
     Env mapEnv =
         newEnv(
@@ -1461,6 +2547,84 @@ class NativePlanTest {
         assertEquivalent(
             mixedResults.get(i).get(5, SECONDS),
             mixedEstablished.eval(mixedInputs.get(i)).getVal());
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void topLevelListConsumerPlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog index = (Prog) env.program(compile("numbers[1]"));
+    Prog membership = (Prog) env.program(compile("wordTarget in words"));
+    assertIntegratedPlan(index, "numbers[1]");
+    assertIntegratedPlan(membership, "wordTarget in words");
+
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long value = i;
+        results.add(
+            executor.submit(
+                () ->
+                    index.eval(Map.of("numbers", new long[] {-1L, value})).getVal().intValue()
+                            == value
+                        && membership
+                            .eval(
+                                Map.of(
+                                    "wordTarget",
+                                    "value-" + value,
+                                    "words",
+                                    new String[] {"other", "value-" + value}))
+                            .getVal()
+                            .booleanValue()));
+      }
+      for (Future<Boolean> result : results) {
+        assertThat(result.get(5, SECONDS)).isTrue();
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, SECONDS)).isTrue();
+    }
+  }
+
+  @SuppressWarnings("resource")
+  @Test
+  void scalarListLiteralConsumerPlansCanBeEvaluatedConcurrently() throws Exception {
+    Prog index = (Prog) env.program(compile("[x, y][1]"));
+    Prog size = (Prog) env.program(compile("size([x, y])"));
+    Prog membership = (Prog) env.program(compile("wordTarget in [s, key]"));
+    assertIntegratedPlan(index, "[x, y][1]");
+    assertIntegratedPlan(size, "size([x, y])");
+    assertIntegratedPlan(membership, "wordTarget in [s, key]");
+
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < 200; i++) {
+        long value = i;
+        results.add(
+            executor.submit(
+                () ->
+                    index.eval(Map.of("x", -1L, "y", value)).getVal().intValue() == value
+                        && size.eval(Map.of("x", value, "y", value + 1L)).getVal().intValue() == 2L
+                        && membership
+                            .eval(
+                                Map.of(
+                                    "wordTarget",
+                                    "value-" + value,
+                                    "s",
+                                    "other",
+                                    "key",
+                                    "value-" + value))
+                            .getVal()
+                            .booleanValue()));
+      }
+      for (Future<Boolean> result : results) {
+        assertThat(result.get(5, SECONDS)).isTrue();
       }
     } finally {
       executor.shutdownNow();

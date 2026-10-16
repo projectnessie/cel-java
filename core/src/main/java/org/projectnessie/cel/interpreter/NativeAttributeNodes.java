@@ -173,3 +173,36 @@ class EvalExactAggregateFieldAttr extends AbstractEval implements Coster {
     return estimateCost(attribute);
   }
 }
+
+final class NativeExactListFieldAttr extends EvalExactAggregateFieldAttr
+    implements NativeListSourceCapability {
+  NativeExactListFieldAttr(
+      long id, Attribute attribute, CheckedAggregateMaterializer materializer) {
+    super(id, attribute, materializer);
+  }
+
+  @Override
+  public Object evalRaw(Activation activation) {
+    return resolveRaw(activation);
+  }
+
+  @Override
+  public Val materializeResolvedList(Object value) {
+    return materializeField(value);
+  }
+
+  @Override
+  public Val materializeResolvedElement(Object value) {
+    return materializer.materializeListElement(value);
+  }
+
+  @Override
+  public boolean exactListSource() {
+    return true;
+  }
+
+  @Override
+  public boolean directListRepresentation(Object value) {
+    return materializer.acceptsListRepresentation(value);
+  }
+}
