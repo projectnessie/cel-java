@@ -55,6 +55,7 @@ import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Indexer;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Mapper;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
 import org.projectnessie.cel.interpreter.AttributeFactory.ConstantQualifier;
 import org.projectnessie.cel.interpreter.AttributeFactory.ConstantQualifierEquator;
@@ -1088,7 +1089,9 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
           || firstKey instanceof String
           || firstKey instanceof Boolean
           || firstKey instanceof ULong)) {
+        var controller = OperationCheckpoints.currentController();
         for (Object entry : m.entrySet()) {
+          controller.checkpoint();
           Map.Entry e = (Map.Entry) entry;
           if (celValue.equal(adapter.nativeToValue(e.getKey())) == True) {
             return e.getValue();
