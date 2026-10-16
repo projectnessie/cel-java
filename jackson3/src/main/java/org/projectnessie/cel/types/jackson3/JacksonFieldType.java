@@ -16,22 +16,48 @@
 package org.projectnessie.cel.types.jackson3;
 
 import com.google.api.expr.v1alpha1.Type;
+import java.util.Optional;
 import org.projectnessie.cel.common.types.ref.FieldGetter;
 import org.projectnessie.cel.common.types.ref.FieldTester;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ser.PropertyWriter;
 
 final class JacksonFieldType extends FieldType {
 
   private final PropertyWriter propertyWriter;
+  private final boolean requiresAdaptation;
 
   JacksonFieldType(
       Type type, FieldTester isSet, FieldGetter getFrom, PropertyWriter propertyWriter) {
     super(type, isSet, getFrom);
     this.propertyWriter = propertyWriter;
+    this.requiresAdaptation = requiresAdaptation(propertyWriter.getType());
   }
 
   PropertyWriter propertyWriter() {
     return propertyWriter;
+  }
+
+  /**
+   * Returns whether this property's Java type contains a Java enum (as a list or array element, map
+   * key, or map value) or an {@code Optional} at any level. CEL values for those exist only through
+   * adaptation: enums become ordinals and empty optionals become null.
+   */
+  boolean requiresAdaptation() {
+    return requiresAdaptation;
+  }
+
+  private static boolean requiresAdaptation(JavaType type) {
+    if (type == null) {
+      return false;
+    }
+    if (type.isEnumType()
+        || type.isReferenceType()
+        || Optional.class.isAssignableFrom(type.getRawClass())
+        || (type.isMapLikeType() && type.getKeyType() != null && type.getKeyType().isEnumType())) {
+      return true;
+    }
+    return requiresAdaptation(type.getContentType());
   }
 }

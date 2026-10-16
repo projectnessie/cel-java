@@ -23,8 +23,13 @@ import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.type.TypeFactory;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.Type;
@@ -33,30 +38,92 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 
 /**
- * CEL-Java {@link TypeRegistry} to use Jackson 2 objects as input values for CEL scripts.
+ * A {@link TypeRegistry} that exposes Jackson 2 bean properties to CEL.
  *
- * <p>The implementation does not support the construction of Jackson objects in CEL expressions and
- * therefore returning Jackson objects from CEL expressions is not possible/implemented and results
- * in {@link UnsupportedOperationException}s.
+ * <p>Use this registry when application inputs are ordinary Java objects described by a Jackson 2
+ * {@link ObjectMapper}. Register a class or instance before checking an expression that selects its
+ * fields. Runtime adaptation of an object also discovers its type, but that is too late to make the
+ * type available to an already running checker.
+ *
+ * <p>The registry is for reading host objects. It does not construct Jackson-described objects for
+ * CEL object literals: {@link #newValue(String, Map)} and {@link #registerType(Type...)} throw
+ * {@link UnsupportedOperationException}.
+ *
+ * <p>Jackson array fields use the same representations as runtime adaptation: {@code byte[]} is CEL
+ * bytes; {@code int[]}, {@code long[]}, and {@code double[]} are typed CEL lists; and reference
+ * arrays are typed recursively, with {@code Object[]} and arrays of CEL {@link Val} values using
+ * dynamic elements. {@code boolean[]}, {@code short[]}, {@code char[]}, and {@code float[]} are not
+ * supported and are rejected during registration. Inferred {@code long[]} fields are signed {@code
+ * list<int>} values.
+ *
+ * <p>Java {@link java.util.Collection} fields become CEL lists. Java {@link Map} fields become CEL
+ * maps when their keys map to CEL {@code bool}, {@code int}, {@code uint}, or {@code string}.
+ * Unsupported map-key types and container shapes for which Jackson supplies no element, key, or
+ * value type are rejected during registration. {@link java.util.Optional} fields use the contained
+ * checked type. A null property is absent for CEL presence testing and is read as CEL null.
+ *
+ * <p>The configured factories snapshot supported Jackson bean-property configuration. The registry
+ * supports direct and mutually recursive object schemas, and publishes a newly discovered schema
+ * graph only after every type in that graph has been initialized successfully. Failed discovery
+ * does not publish a partial graph and can be retried. Discovery is serialized, so a registry can
+ * be reused by concurrent compilation and evaluation callers.
+ *
+ * <p>{@link #copy()} creates independent registration state and another mapper snapshot. Types
+ * registered later in one copy are not visible in the other.
  */
 public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAdapter {
   final ObjectMapper objectMapper;
   private final SerializerProvider serializationProvider;
   private final TypeFactory typeFactory;
   private final Map<Class<?>, JacksonTypeDescription> knownTypes = new ConcurrentHashMap<>();
-  private final Map<String, JacksonTypeDescription> knownTypesByName = new ConcurrentHashMap<>();
+  // Committed, fully initialized descriptions, read without the registry lock. knownTypes also
+  // holds descriptions of a discovery in progress, which only the discovering thread may see.
+  private final Map<Class<?>, JacksonTypeDescription> committedTypes = new ConcurrentHashMap<>();
+  private volatile Map<String, JacksonTypeDescription> knownTypesByName = Map.of();
 
   private final Map<Class<?>, JacksonEnumDescription> enumMap = new ConcurrentHashMap<>();
   private final Map<String, JacksonEnumValue> enumValues = new ConcurrentHashMap<>();
 
+  private DiscoveryTransaction activeDiscovery;
+
   private JacksonRegistry() {
-    this.objectMapper = new ObjectMapper();
+    this(new ObjectMapper());
+  }
+
+  private JacksonRegistry(ObjectMapper objectMapper) {
+    this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
     this.serializationProvider = objectMapper.getSerializerProviderInstance();
     this.typeFactory = objectMapper.getTypeFactory();
   }
 
+  /**
+   * Creates a registry with default Jackson 2 bean-property configuration.
+   *
+   * @return a distinct registry instance
+   */
   public static TypeRegistry newRegistry() {
     return new JacksonRegistry();
+  }
+
+  /**
+   * Creates a registry from a snapshot of the supplied Jackson 2 mapper configuration.
+   *
+   * <p>The registry uses supported Jackson bean-property discovery, including naming strategies,
+   * mix-ins, visibility rules, and modules that modify ordinary bean properties. It does not
+   * promise to model arbitrary custom serializer output as CEL fields.
+   *
+   * <p>This method calls {@link ObjectMapper#copy()}. Later changes to {@code objectMapper} do not
+   * affect the registry. Custom Jackson extension objects that Jackson itself shares across mapper
+   * copies must not be mutated after construction. An {@code ObjectMapper} subclass that does not
+   * override {@code copy()} cannot be copied; the registry then uses {@code objectMapper} itself,
+   * and the caller must not reconfigure it afterwards.
+   *
+   * @param objectMapper the configured caller-owned mapper to snapshot
+   * @return a distinct registry instance that owns the mapper snapshot
+   * @throws NullPointerException if {@code objectMapper} is null
+   */
+  public static TypeRegistry newRegistry(ObjectMapper objectMapper) {
+    return new JacksonRegistry(snapshot(Objects.requireNonNull(objectMapper, "objectMapper")));
   }
 
   /**
@@ -81,18 +148,76 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
     return new ExactJacksonRegistry(new JacksonRegistry());
   }
 
+  /**
+   * Creates an exact aggregate registry from a snapshot of the supplied mapper configuration.
+   *
+   * <p>Mapper ownership and supported property-discovery behavior are the same as for {@link
+   * #newRegistry(ObjectMapper)}. Exact aggregate validation is orthogonal to mapper configuration
+   * and recursive schema discovery.
+   *
+   * @param objectMapper the configured caller-owned mapper to snapshot
+   * @return a distinct exact aggregate registry that owns the mapper snapshot
+   * @throws NullPointerException if {@code objectMapper} is null
+   */
+  public static TypeRegistry newExactAggregateRegistry(ObjectMapper objectMapper) {
+    return new ExactJacksonRegistry(
+        new JacksonRegistry(snapshot(Objects.requireNonNull(objectMapper, "objectMapper"))));
+  }
+
+  /**
+   * Returns a registry-owned copy of {@code mapper}, or {@code mapper} itself for a subclass that
+   * does not support {@link ObjectMapper#copy()}.
+   */
+  private static ObjectMapper snapshot(ObjectMapper mapper) {
+    try {
+      return mapper.copy();
+    } catch (IllegalStateException e) {
+      // Jackson 2 rejects copy() on subclasses that do not override it.
+      if (mapper.getClass() == ObjectMapper.class) {
+        throw e;
+      }
+      return mapper;
+    }
+  }
+
+  /**
+   * Copies mapper configuration and all successfully registered schemas into independent registry
+   * state.
+   *
+   * @return an independently configurable registry
+   */
   @Override
-  public TypeRegistry copy() {
-    JacksonRegistry copy = new JacksonRegistry();
-    knownTypes.keySet().forEach(copy::typeDescription);
+  public synchronized TypeRegistry copy() {
+    JacksonRegistry copy = new JacksonRegistry(snapshot(objectMapper));
+    knownTypesByName.values().stream()
+        .map(JacksonTypeDescription::reflectType)
+        .forEach(copy::typeDescription);
     enumMap.keySet().forEach(copy::enumDescription);
     return copy;
   }
 
+  /**
+   * Registers a Jackson object type or Java enum.
+   *
+   * <p>{@code t} may be a {@link Class} or an instance. Object registration recursively discovers
+   * bean-property types. Repeated registration is idempotent.
+   *
+   * <p>Enum classes and instances expose constants under their fully qualified Java names. Their
+   * CEL values are integers corresponding to {@link Enum#ordinal()}; Jackson serialization names do
+   * not change this CEL representation.
+   *
+   * @param t the class or representative instance to register
+   * @throws NullPointerException if {@code t} is null
+   * @throws RuntimeException if Jackson cannot describe the type
+   */
   @Override
   public void register(Object t) {
-    Class<?> cls = t instanceof Class ? (Class<?>) t : t.getClass();
-    typeDescription(cls);
+    Class<?> cls = t instanceof Enum<?> ? ((Enum<?>) t).getDeclaringClass() : registeredClass(t);
+    if (Enum.class.isAssignableFrom(cls)) {
+      enumDescription(cls);
+    } else {
+      typeDescription(cls);
+    }
   }
 
   @Override
@@ -141,6 +266,17 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
     return td.fieldType(fieldName);
   }
 
+  /**
+   * Returns whether a field's aggregate value has the exact representation. Aggregates containing
+   * Java enums or {@code Optional}s do not: CEL represents enums by their ordinals and empty
+   * optionals as null, which only adaptation produces.
+   */
+  boolean isExactAggregateField(String messageType, String fieldName) {
+    JacksonTypeDescription td = knownTypesByName.get(messageType);
+    JacksonFieldType field = td != null ? td.fieldType(fieldName) : null;
+    return field != null && !field.requiresAdaptation();
+  }
+
   @Override
   public Val newValue(String typeName, Map<String, Val> fields) {
     throw new UnsupportedOperationException();
@@ -151,7 +287,7 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
     if (value instanceof Val) {
       return (Val) value;
     }
-    Val maybe = TypeAdapterSupport.maybeNativeToValue(this, value);
+    Val maybe = TypeAdapterSupport.standardNativeToValue(this, value);
     if (maybe != null) {
       return maybe;
     }
@@ -211,19 +347,36 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
     if (!Enum.class.isAssignableFrom(clazz)) {
       throw new IllegalArgumentException("only enum allowed here");
     }
+    Class<?> enumClass = clazz;
+    while (enumClass != null && !enumClass.isEnum()) {
+      enumClass = enumClass.getSuperclass();
+    }
+    if (enumClass == null) {
+      throw new IllegalArgumentException(
+          String.format("'%s' is not a concrete Java enum type", clazz.getName()));
+    }
 
-    JacksonEnumDescription ed = enumMap.get(clazz);
+    JacksonEnumDescription ed = enumMap.get(enumClass);
     if (ed != null) {
       return ed;
     }
-    JavaType javaType = typeFactory.constructType(clazz);
+    JavaType javaType = typeFactory.constructType(enumClass);
     ed = new JacksonEnumDescription(javaType);
-    ed.buildValues().forEach(v -> enumValues.put(v.fullyQualifiedName(), v));
-    enumMap.put(clazz, ed);
+    List<JacksonEnumValue> values = ed.buildValues().collect(Collectors.toList());
+    values.forEach(v -> enumValues.put(v.fullyQualifiedName(), v));
+    enumMap.put(enumClass, ed);
+    if (activeDiscovery != null) {
+      activeDiscovery.recordEnum(enumClass, values);
+    }
     return ed;
   }
 
-  synchronized JacksonTypeDescription typeDescription(Class<?> clazz) {
+  JacksonTypeDescription typeDescription(Class<?> clazz) {
+    JacksonTypeDescription td = committedTypes.get(clazz);
+    return td != null ? td : discoverTypeDescription(clazz);
+  }
+
+  private synchronized JacksonTypeDescription discoverTypeDescription(Class<?> clazz) {
     if (Enum.class.isAssignableFrom(clazz)) {
       throw new IllegalArgumentException("enum not allowed here");
     }
@@ -232,23 +385,64 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
     if (td != null) {
       return td;
     }
-    td = computeTypeDescription(clazz);
-    knownTypes.put(clazz, td);
-    return td;
+
+    boolean outermost = activeDiscovery == null;
+    if (outermost) {
+      activeDiscovery = new DiscoveryTransaction();
+    }
+
+    try {
+      td = discoverType(clazz);
+      if (outermost) {
+        commitDiscovery(activeDiscovery);
+      }
+      return td;
+    } catch (RuntimeException | Error e) {
+      if (outermost) {
+        rollbackDiscovery(activeDiscovery);
+      }
+      throw e;
+    } finally {
+      if (outermost) {
+        activeDiscovery = null;
+      }
+    }
   }
 
-  private JacksonTypeDescription computeTypeDescription(Class<?> clazz) {
+  private JacksonTypeDescription discoverType(Class<?> clazz) {
+    JavaType javaType = typeFactory.constructType(clazz);
+    JacksonTypeDescription typeDesc = new JacksonTypeDescription(javaType);
+    knownTypes.put(clazz, typeDesc);
+    activeDiscovery.record(clazz, typeDesc);
+
     try {
       JsonSerializer<Object> ser = serializationProvider.findValueSerializer(clazz);
-      JavaType javaType = typeFactory.constructType(clazz);
-
-      JacksonTypeDescription typeDesc = new JacksonTypeDescription(javaType, ser, this::typeQuery);
-      knownTypesByName.put(clazz.getName(), typeDesc);
-
+      typeDesc.initialize(ser, this::typeQuery);
       return typeDesc;
     } catch (JsonMappingException e) {
       throw new RuntimeException(e);
     }
+  }
+
+  private void commitDiscovery(DiscoveryTransaction transaction) {
+    Map<String, JacksonTypeDescription> committed = new HashMap<>(knownTypesByName);
+    for (JacksonTypeDescription typeDesc : transaction.discovered.values()) {
+      if (!typeDesc.initialized()) {
+        throw new IllegalStateException(
+            String.format("Jackson type '%s' was not initialized", typeDesc.name()));
+      }
+      committed.put(typeDesc.name(), typeDesc);
+    }
+    knownTypesByName = Map.copyOf(committed);
+    committedTypes.putAll(transaction.discovered);
+  }
+
+  private void rollbackDiscovery(DiscoveryTransaction transaction) {
+    transaction.discovered.forEach(knownTypes::remove);
+    transaction.discoveredEnums.keySet().forEach(enumMap::remove);
+    transaction.discoveredEnums.values().stream()
+        .flatMap(List::stream)
+        .forEach(v -> enumValues.remove(v.fullyQualifiedName()));
   }
 
   private com.google.api.expr.v1alpha1.Type typeQuery(JavaType javaType) {
@@ -256,5 +450,22 @@ public final class JacksonRegistry implements TypeRegistry, StandardScalarTypeAd
       return enumDescription(javaType.getRawClass()).pbType();
     }
     return typeDescription(javaType.getRawClass()).pbType();
+  }
+
+  private static Class<?> registeredClass(Object value) {
+    return value instanceof Class<?> ? (Class<?>) value : value.getClass();
+  }
+
+  private static final class DiscoveryTransaction {
+    private final Map<Class<?>, JacksonTypeDescription> discovered = new LinkedHashMap<>();
+    private final Map<Class<?>, List<JacksonEnumValue>> discoveredEnums = new LinkedHashMap<>();
+
+    private void record(Class<?> clazz, JacksonTypeDescription typeDesc) {
+      discovered.put(clazz, typeDesc);
+    }
+
+    private void recordEnum(Class<?> clazz, List<JacksonEnumValue> values) {
+      discoveredEnums.put(clazz, values);
+    }
   }
 }
