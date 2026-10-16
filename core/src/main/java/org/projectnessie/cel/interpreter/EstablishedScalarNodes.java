@@ -18,15 +18,18 @@ package org.projectnessie.cel.interpreter;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchAttributeException;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
+import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 import static org.projectnessie.cel.interpreter.Coster.Cost.OneOne;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 
 import java.util.Objects;
+import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.Overloads;
+import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Negater;
@@ -462,6 +465,51 @@ class EvalBinary extends AbstractEvalLhsRhs implements InterpretableCall {
         + ", impl="
         + impl
         + '}';
+  }
+}
+
+/** Exact built-in string {@code matches} call using the program's selected regex engine. */
+final class EvalRegex extends EvalBinary {
+  private final RegexEngine regexEngine;
+  // Compiled while planning when the pattern operand is a string constant, else null.
+  private final RegexSupport.PlannedRegex constantPattern;
+
+  EvalRegex(
+      long id,
+      String function,
+      String overload,
+      Interpretable lhs,
+      Interpretable rhs,
+      RegexEngine regexEngine,
+      BinaryOp implementation,
+      Trait trait) {
+    super(id, function, overload, lhs, rhs, trait, implementation);
+    this.regexEngine = Objects.requireNonNull(regexEngine);
+    this.constantPattern =
+        rhs instanceof InterpretableConst constant && constant.value() instanceof StringT pattern
+            ? RegexSupport.PlannedRegex.compile(regexEngine, (String) pattern.value())
+            : null;
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Val left = lhs.eval(ctx);
+    Val right = rhs.eval(ctx);
+    if (left instanceof StringT input && right instanceof StringT expression) {
+      if (constantPattern != null && constantPattern.error() != null) {
+        return constantPattern.error();
+      }
+      try {
+        return boolOf(
+            constantPattern != null
+                ? constantPattern.pattern().find((String) input.value())
+                : RegexSupport.find(
+                    regexEngine, (String) expression.value(), (String) input.value()));
+      } catch (Exception failure) {
+        return newErr(failure, "%s", failure.getMessage());
+      }
+    }
+    return evalPrepared(left, right);
   }
 }
 
