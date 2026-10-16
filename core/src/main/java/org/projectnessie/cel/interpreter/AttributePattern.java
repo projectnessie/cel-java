@@ -418,7 +418,8 @@ public final class AttributePattern {
     @Override
     public Object tryResolve(org.projectnessie.cel.interpreter.Activation vars) {
       long id = attr.id();
-      if (vars instanceof PartialActivation partial) {
+      PartialActivation partial = PartialActivations.find(vars, candidateVariableNames());
+      if (partial != null) {
         Object unk = fac.matchesUnknownPatterns(partial, id, candidateVariableNames(), qualifiers);
         if (unk != null) {
           return unk;
