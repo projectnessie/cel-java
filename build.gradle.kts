@@ -41,6 +41,7 @@ fun registerBuildToolIntegrationGradleTask(
     commandLine(
       "./gradlew",
       "jar",
+      "protobufRoundTrip",
       "-Dcel.version=${project.version}",
       "-Dcel.generated.pb.artifact=$generatedProtobufArtifact",
     )
