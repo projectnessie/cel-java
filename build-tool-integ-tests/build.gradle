@@ -32,3 +32,8 @@ dependencies {
     implementation("org.projectnessie.cel:cel-tools")
     implementation("org.projectnessie.cel:cel-jackson")
 }
+
+tasks.register('protobufRoundTrip', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'MyClass'
+}

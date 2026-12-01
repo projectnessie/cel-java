@@ -19,4 +19,12 @@ import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.tools.ScriptHost;
 import org.projectnessie.cel.types.jackson.JacksonRegistry;
 
-public class MyClass {}
+public class MyClass {
+  public static void main(String[] args) throws Exception {
+    // Serializing string fields exercises the generated code against the resolved protobuf runtime.
+    Decl decl = Decls.newVar("name", Decls.String);
+    if (!decl.equals(Decl.parseFrom(decl.toByteArray()))) {
+      throw new IllegalStateException("Protobuf round-trip failed for " + decl);
+    }
+  }
+}
