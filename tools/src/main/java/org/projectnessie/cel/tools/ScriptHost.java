@@ -43,6 +43,15 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
  *
  * <p>The current implementation is rather dumb, but it might be extended in the future to cache
  * {@link Script} instances returned by {@link #getOrCreateScript(String, List, List)}.
+ *
+ * <p>Scripts are planned from the type-checked AST, so overloads are dispatched by their checked
+ * overload IDs and checked identifiers, including enum constants, are resolved at build time.
+ *
+ * <p>Planner-selected native evaluation is enabled by default for eligible checked expressions. To
+ * force established interpreter planning, supply a {@link Library} whose {@link
+ * Library#getProgramOptions()} include {@code ProgramOption.evalOptions(}{@link
+ * EvalOption#OptDisableNativeEval}{@code )}, for example via {@link
+ * ScriptBuilder#withLibraries(Library...)}.
  */
 public final class ScriptHost {
 
@@ -160,7 +169,8 @@ public final class ScriptHost {
     /**
      * Disables {@link EvalOption#OptOptimize} for scripts built by the resulting host.
      *
-     * <p>This does not disable planner-selected native evaluation.
+     * <p>This does not disable planner-selected native evaluation; see {@link ScriptHost} for how
+     * to use {@link EvalOption#OptDisableNativeEval}.
      *
      * @return this builder
      * @see EvalOption#OptOptimize
