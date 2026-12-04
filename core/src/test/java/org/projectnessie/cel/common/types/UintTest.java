@@ -233,6 +233,18 @@ public class UintTest {
         .isEqualTo("no such overload: uint.multiply(double)");
     // maxUInt64 / 2 --> 0x7fffffffffffffffL
     assertThat(uintOf(0x7fffffffffffffffL).multiply(uintOf(3))).isSameAs(errUintOverflow);
+    // Operands at or above 2^63 use the sign bit of the long representation.
+    assertThat(uintOf(-1L).multiply(uintOf(2))).isSameAs(errUintOverflow);
+    assertThat(uintOf(Long.MIN_VALUE).multiply(uintOf(2))).isSameAs(errUintOverflow);
+    assertThat(uintOf(-1L).multiply(uintOf(-1L))).isSameAs(errUintOverflow);
+    assertThat(uintOf(1L << 32).multiply(uintOf(1L << 32))).isSameAs(errUintOverflow);
+    assertThat(uintOf(-1L).multiply(uintOf(1)).equal(uintOf(-1L))).isSameAs(True);
+    assertThat(uintOf(-1L).multiply(UintZero).equal(UintZero)).isSameAs(True);
+    assertThat(uintOf(Long.MIN_VALUE).multiply(uintOf(1)).equal(uintOf(Long.MIN_VALUE)))
+        .isSameAs(True);
+    // (2^32 - 1) * (2^32 + 1) == 2^64 - 1, the largest representable product.
+    assertThat(uintOf(0xffffffffL).multiply(uintOf(0x100000001L)).equal(uintOf(-1L)))
+        .isSameAs(True);
     assertThat(uintOf(0x7fffffffffffffffL).multiply(uintOf(2)).equal(uintOf(0xfffffffffffffffeL)))
         .isSameAs(True);
   }
