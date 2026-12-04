@@ -290,7 +290,8 @@ public final class DurationT extends BaseVal
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), d);
+    // Same value as Objects.hash(super.hashCode(), d), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(d);
   }
 
   public static Val timeGetHours(Duration duration) {
