@@ -18,7 +18,6 @@ package org.projectnessie.cel.common.types;
 import static org.projectnessie.cel.common.types.TimestampT.maxUnixTime;
 import static org.projectnessie.cel.common.types.TimestampT.minUnixTime;
 
-import java.math.BigInteger;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoField;
@@ -203,12 +202,12 @@ public final class Overflow {
    * @throws OverflowException if the product is outside the unsigned 64-bit range
    */
   public static long multiplyUint64Checked(long x, long y) {
-    // Sloooow, but works.
-    BigInteger r = BigInteger.valueOf(x).multiply(BigInteger.valueOf(y));
-    if (r.bitLength() > 64) {
+    // Unsigned high word of the 128-bit product (Math.unsignedMultiplyHigh requires Java 18).
+    long high = Math.multiplyHigh(x, y) + ((x >> 63) & y) + ((y >> 63) & x);
+    if (high != 0L) {
       throw overflowException;
     }
-    return r.longValue();
+    return x * y;
   }
 
   /**
