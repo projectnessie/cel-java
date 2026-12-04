@@ -63,7 +63,7 @@ import org.projectnessie.cel.interpreter.functions.Overload;
 class NativePlanRootTest {
 
   @TestFactory
-  Stream<DynamicTest> scalarConstantAndIdentifierRootsBelongOnlyToTheIntegratedPlanner() {
+  Stream<DynamicTest> scalarIdentifierRootsBelongOnlyToTheIntegratedPlanner() {
     Map<String, Object> nullInput = new HashMap<>();
     nullInput.put("n", null);
     List<RootCase> cases =
@@ -72,14 +72,35 @@ class NativePlanRootTest {
             new RootCase("s", Map.of("s", "value")),
             new RootCase("d", Map.of("d", 1.5d)),
             new RootCase("b", Map.of("b", true)),
-            new RootCase("n", nullInput),
-            new RootCase("41", Map.of()),
-            new RootCase("'value'", Map.of()),
-            new RootCase("1.5", Map.of()),
-            new RootCase("true", Map.of()),
-            new RootCase("null", Map.of()));
+            new RootCase("n", nullInput));
 
     return integratedRootTests(cases);
+  }
+
+  @TestFactory
+  Stream<DynamicTest> scalarConstantRootsKeepTheirCachedValue() {
+    Env env = env(DefaultTypeAdapter.Instance);
+    return Stream.of("41", "'value'", "1.5", "true", "null")
+        .map(
+            expression ->
+                DynamicTest.dynamicTest(
+                    expression,
+                    () -> {
+                      Ast ast = compile(env, expression);
+                      Prog integrated = (Prog) env.program(ast);
+                      Prog established = (Prog) env.program(ast, evalOptions(OptDisableNativeEval));
+
+                      // Wrapping a native constant in an island would re-adapt it on every eval.
+                      assertThat(integrated.interpretable)
+                          .isInstanceOf(Interpretable.InterpretableConst.class);
+                      assertThat(integrated.interpretable.getClass().getSimpleName())
+                          .startsWith("Native")
+                          .isNotEqualTo("NativeIsland");
+                      assertThat(containsNativeNode(established.interpretable)).isFalse();
+                      Val actual = integrated.eval(Map.of()).getVal();
+                      assertThat(integrated.eval(Map.of()).getVal()).isSameAs(actual);
+                      assertEquivalent(actual, established.eval(Map.of()).getVal());
+                    }));
   }
 
   @TestFactory

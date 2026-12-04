@@ -136,11 +136,8 @@ final class Planner implements InterpretablePlanner {
                     String.format(
                         "unsupported expr of kind %s: '%s'", expr.getExprKindCase(), expr));
           };
-      if (root
-          && policy.nativeSpecializationPermitted()
-          && NativeIsland.supports(result)
-          && !(policy.builtInOptimizationEnabled() && result instanceof InterpretableConst)) {
-        result = new NativeIsland(result, adapter);
+      if (root) {
+        result = asEstablished(result);
       }
       return decorate(result);
     } finally {
@@ -1359,19 +1356,16 @@ final class Planner implements InterpretablePlanner {
       return arguments;
     }
     for (int i = 0; i < arguments.length; i++) {
-      Interpretable argument = arguments[i];
-      if (NativeIsland.supports(argument)
-          && !(policy.builtInOptimizationEnabled() && argument instanceof InterpretableConst)) {
-        arguments[i] = new NativeIsland(argument, adapter);
-      }
+      arguments[i] = asEstablished(arguments[i]);
     }
     return arguments;
   }
 
   private Interpretable asEstablished(Interpretable argument) {
+    // Native constants already hold their CEL value; wrapping them would re-adapt on each eval.
     if (policy.nativeSpecializationPermitted()
         && NativeIsland.supports(argument)
-        && !(policy.builtInOptimizationEnabled() && argument instanceof InterpretableConst)) {
+        && !(argument instanceof InterpretableConst)) {
       return new NativeIsland(argument, adapter);
     }
     return argument;

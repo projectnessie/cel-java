@@ -19,6 +19,7 @@ import static java.lang.reflect.Modifier.isPublic;
 import static java.util.Collections.emptyMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.projectnessie.cel.common.containers.Container.defaultContainer;
+import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.pb.ProtoTypeRegistry.newEmptyRegistry;
 import static org.projectnessie.cel.interpreter.Activation.emptyActivation;
 import static org.projectnessie.cel.interpreter.AttributeFactory.newAttributeFactory;
@@ -35,6 +36,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.traits.Lister;
 
 class PlanningPolicyTest {
   private final ProtoTypeRegistry registry = newEmptyRegistry();
@@ -81,6 +83,37 @@ class PlanningPolicyTest {
     assertThat(optimizedConstant).isInstanceOf(Interpretable.InterpretableConst.class);
     assertThat(enabled.newUncheckedInterpretable(expression).eval(emptyActivation()).intValue())
         .isEqualTo(42L);
+  }
+
+  @Test
+  void unoptimizedNativeConstantsKeepTheirCachedValue() {
+    ExprInterpreter enabled =
+        interpreter(
+            newInterpreter(dispatcher, defaultContainer, registry, registry, attributes, true));
+
+    Expr string =
+        Expr.newBuilder().setId(1L).setConstExpr(Constant.newBuilder().setStringValue("a")).build();
+    Interpretable root =
+        enabled.newInterpretable(
+            CheckedExpr.newBuilder().setExpr(string).putTypeMap(1L, Decls.String).build());
+    assertThat(root).isInstanceOf(NativeStringConst.class);
+    assertThat(root.eval(emptyActivation())).isSameAs(root.eval(emptyActivation()));
+
+    Expr list =
+        Expr.newBuilder()
+            .setId(2L)
+            .setListExpr(Expr.CreateList.newBuilder().addElements(string))
+            .build();
+    Interpretable listPlan =
+        enabled.newInterpretable(
+            CheckedExpr.newBuilder()
+                .setExpr(list)
+                .putTypeMap(1L, Decls.String)
+                .putTypeMap(2L, Decls.newListType(Decls.String))
+                .build());
+    Lister first = (Lister) listPlan.eval(emptyActivation());
+    Lister second = (Lister) listPlan.eval(emptyActivation());
+    assertThat(first.get(IntZero)).isSameAs(second.get(IntZero));
   }
 
   @Test
