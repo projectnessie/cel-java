@@ -25,6 +25,7 @@ import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 
 import java.util.Objects;
 import org.projectnessie.cel.common.operators.Operator;
+import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -95,7 +96,12 @@ class EvalIdent extends AbstractEval implements Coster {
       }
     }
 
-    Object value = ctx.resolve(name);
+    Object value;
+    try {
+      value = ctx.resolve(name);
+    } catch (ErrException failure) {
+      return failure.getErr();
+    }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());
@@ -113,7 +119,12 @@ class EvalIdent extends AbstractEval implements Coster {
       }
     }
 
-    Object value = ctx.resolve(name);
+    Object value;
+    try {
+      value = ctx.resolve(name);
+    } catch (ErrException failure) {
+      return failure.getErr();
+    }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());

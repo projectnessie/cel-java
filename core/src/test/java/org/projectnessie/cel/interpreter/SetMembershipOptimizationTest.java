@@ -45,6 +45,7 @@ import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.interpreter.Interpretable.InterpretableCall;
+import org.projectnessie.cel.interpreter.functions.Overload;
 
 class SetMembershipOptimizationTest {
 
@@ -122,6 +123,32 @@ class SetMembershipOptimizationTest {
           .as(expression + " with " + value)
           .isEqualTo(expected);
       assertThat(establishedOptimized.eval(input).getVal()).isEqualTo(expected);
+    }
+  }
+
+  @Test
+  void registeredListMembershipOverloadIsUsedWithOptimization() {
+    Env env = Env.newEnv();
+    Ast ast = env.compile("1 in [1]").getAst();
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {EvalOption.OptOptimize}, {EvalOption.OptOptimize, EvalOption.OptDisableNativeEval}
+        }) {
+      AtomicInteger calls = new AtomicInteger();
+      Overload override =
+          Overload.binary(
+              Overloads.InList,
+              (needle, list) -> {
+                calls.incrementAndGet();
+                return False;
+              });
+      assertThat(
+              env.program(
+                      ast, ProgramOption.functions(override), ProgramOption.evalOptions(options))
+                  .eval(Map.of())
+                  .getVal())
+          .isSameAs(False);
+      assertThat(calls).hasValue(1);
     }
   }
 

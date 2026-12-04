@@ -501,6 +501,7 @@ final class Planner implements InterpretablePlanner {
     Call call = expr.getCallExpr();
     if (!policy.builtInOptimizationEnabled()
         || !resolvedFunction.overloadId.equals(Overloads.InList)
+        || resolvedFunction.nativeDescriptor() == null
         || call.hasTarget()
         || call.getArgsCount() != 2
         || arguments.length != 2

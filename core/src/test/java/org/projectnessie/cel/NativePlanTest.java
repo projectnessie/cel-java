@@ -49,6 +49,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.DynamicTest;
@@ -218,6 +219,23 @@ class NativePlanTest {
       }
       return name.equals("condition") ? condition : ActivationFunction.ABSENT;
     };
+  }
+
+  @Test
+  void bindingErrorsCanBeAbsorbedByLogicalOr() {
+    Ast ast = compile("b || true");
+    Supplier<Boolean> binding =
+        () -> {
+          throw new Err.ErrException("binding failed");
+        };
+    Map<String, Object> input = Map.of("b", binding);
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(input).getVal()).isSameAs(True);
+    }
+    assertThat(env.program(compile("b")).eval(input).getVal()).hasToString("binding failed");
   }
 
   @Test

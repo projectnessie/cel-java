@@ -20,8 +20,10 @@ import static org.projectnessie.cel.common.types.Err.throwErrorAsIllegalStateExc
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.interpreter.Activation.emptyActivation;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.Util;
@@ -30,10 +32,16 @@ import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.interpreter.Interpretable.InterpretableCall;
 import org.projectnessie.cel.interpreter.Interpretable.InterpretableConst;
+import org.projectnessie.cel.interpreter.functions.Overload;
 
 /** Built-in constant folding and set-membership optimizer. */
 final class BuiltInOptimizer implements InterpretableDecorator {
   static final BuiltInOptimizer INSTANCE = new BuiltInOptimizer();
+  private static final Overload STANDARD_MEMBERSHIP =
+      Arrays.stream(Overload.standardOverloads())
+          .filter(overload -> overload.operator.equals(Operator.In.id))
+          .findFirst()
+          .orElseThrow();
 
   private BuiltInOptimizer() {}
 
@@ -47,7 +55,13 @@ final class BuiltInOptimizer implements InterpretableDecorator {
     }
     if (interpretable instanceof InterpretableCall call) {
       if (call.overloadID().equals(Overloads.InList)) {
-        return maybeOptimizeSetMembership(interpretable, call);
+        if (call instanceof EvalBinary binary
+            && binary.function().equals(STANDARD_MEMBERSHIP.operator)
+            && binary.impl == STANDARD_MEMBERSHIP.binary
+            && binary.trait == STANDARD_MEMBERSHIP.operandTrait) {
+          return maybeOptimizeSetMembership(interpretable, call);
+        }
+        return interpretable;
       }
       if (Overloads.isTypeConversionFunction(call.function())) {
         return maybeOptimizeConstUnary(interpretable, call);
@@ -121,11 +135,10 @@ final class BuiltInOptimizer implements InterpretableDecorator {
   }
 
   static ConstantSet constantSet(Interpretable rhs) {
-    if (!(rhs instanceof InterpretableConst listConstant)) {
+    if (!(rhs instanceof InterpretableConst listConstant)
+        || !(listConstant.value() instanceof Lister list)) {
       return null;
     }
-    // An InList call always has a Lister right operand.
-    Lister list = (Lister) listConstant.value();
     if (list.size() == IntZero) {
       return new ConstantSet(null, Set.of());
     }
