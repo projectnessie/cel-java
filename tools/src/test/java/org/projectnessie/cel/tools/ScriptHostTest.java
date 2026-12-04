@@ -64,6 +64,19 @@ class ScriptHostTest {
   }
 
   @Test
+  void foldedMembershipErrorsAreHandledAtEvaluationTime() throws Exception {
+    ScriptHost host = ScriptHost.newBuilder().build();
+    String membership = "{'k': 1} in [{'k': 1, string(b'k'): 2}]";
+    Script skipped = host.buildScript("true || (" + membership + ")").build();
+    assertThat(skipped.execute(Boolean.class, Map.of())).isTrue();
+
+    Script evaluated = host.buildScript(membership).build();
+    assertThatThrownBy(() -> evaluated.execute(Boolean.class, Map.of()))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessageContaining("repeated key");
+  }
+
+  @Test
   void basic() throws Exception {
     ScriptHost scriptHost = ScriptHost.newBuilder().build();
 
