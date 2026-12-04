@@ -51,7 +51,8 @@ import org.projectnessie.cel.common.types.traits.Trait;
 import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** String type implementation which supports addition, comparison, matching, and size functions. */
-public final class StringT extends BaseVal implements Adder, Comparer, Matcher, Receiver, Sizer {
+public final class StringT extends BaseVal
+    implements Adder, Comparable<StringT>, Comparer, Matcher, Receiver, Sizer {
 
   /** StringType singleton. */
   public static final Type StringType =
@@ -275,6 +276,15 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     return s;
   }
 
+  /**
+   * Orders values of this type consistently with {@link #equals(Object)}. Java hash maps use this
+   * order for keys with equal hash codes. CEL comparisons use {@link #compare(Val)}.
+   */
+  @Override
+  public int compareTo(StringT other) {
+    return s.compareTo(other.s);
+  }
+
   @Override
   public boolean equals(Object o) {
     if (this == o) {
@@ -289,7 +299,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), s);
+    // Same value as Objects.hash(super.hashCode(), s), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(s);
   }
 
   static Val stringContains(String s, Val sub) {

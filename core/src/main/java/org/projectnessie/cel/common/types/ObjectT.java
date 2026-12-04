@@ -109,6 +109,11 @@ public abstract class ObjectT extends BaseVal implements FieldTester, Indexer {
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), value, typeDesc, typeValue);
+    // Same value as Objects.hash(super.hashCode(), value, typeDesc, typeValue), without the varargs
+    // array.
+    int h = 31 + super.hashCode();
+    h = 31 * h + Objects.hashCode(value);
+    h = 31 * h + Objects.hashCode(typeDesc);
+    return 31 * h + Objects.hashCode(typeValue);
   }
 }
