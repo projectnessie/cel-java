@@ -80,13 +80,12 @@ jobs:
       - name: Bump to release version
         run: echo "${RELEASE_VERSION}" > version.txt
 
-      - name: Update README.md
+      - name: Update version references in README.md and docs
         run: |
-          cp README.md README.md.bak
-          cat README.md.bak | \
-            sed "s/<version>.*<\/version>/<version>${RELEASE_VERSION}<\/version>/" | \
-            sed "s/enforcedPlatform(\"org.projectnessie.cel:\(cel-.*\):.*\")/enforcedPlatform(\"org.projectnessie.cel:\1:${RELEASE_VERSION}\")/" > README.md
-          rm README.md.bak
+          # Maven <version> elements and Gradle/standalone coordinates of CEL-Java artifacts.
+          find README.md docs -name '*.md' -print0 | xargs -0 sed -i \
+            -e "s/<version>.*<\/version>/<version>${RELEASE_VERSION}<\/version>/" \
+            -e "s/\(org\.projectnessie\.cel:cel-[a-z0-9-]*:\)[0-9][^\"')\` ]*/\1${RELEASE_VERSION}/g"
 
       - name: Record ${{ github.event.inputs.releaseVersion }} release in git
         run: |

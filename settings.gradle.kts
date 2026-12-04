@@ -19,8 +19,8 @@ import java.time.Duration
 import org.gradle.api.specs.Spec
 import org.gradle.kotlin.dsl.support.serviceOf
 
-if (!JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_17)) {
-  throw GradleException("Build requires Java 17")
+if (!JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_21)) {
+  throw GradleException("Build requires Java 21")
 }
 
 val baseVersion =
@@ -149,6 +149,8 @@ celProject("jackson")
 celProject("jackson3")
 
 celProject("conformance")
+
+celProject("benchmarks")
 
 celProject("tools")
 

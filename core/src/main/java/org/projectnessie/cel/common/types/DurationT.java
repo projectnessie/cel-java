@@ -117,9 +117,7 @@ public final class DurationT extends BaseVal
     this.d = d;
   }
 
-  /**
-   * Verifies that the range of this duration conforms to Go's constraints, see above code comment.
-   */
+  /** Returns this value or a CEL error when it is outside the CEL duration range. */
   public Val rangeCheck() {
     if (d.getSeconds() < minDurationSeconds || d.getSeconds() > maxDurationSeconds) {
       return errDurationOutOfRange;
@@ -292,7 +290,8 @@ public final class DurationT extends BaseVal
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), d);
+    // Same value as Objects.hash(super.hashCode(), d), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(d);
   }
 
   public static Val timeGetHours(Duration duration) {
