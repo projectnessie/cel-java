@@ -255,7 +255,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), s);
+    // Same value as Objects.hash(super.hashCode(), s), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(s);
   }
 
   static Val stringContains(String s, Val sub) {

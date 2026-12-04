@@ -272,7 +272,9 @@ public final class OptionalT extends BaseVal implements FieldTester, Indexer, Re
 
   @Override
   public int hashCode() {
-    return present ? Objects.hash(OptionalType, value) : Objects.hash(OptionalType);
+    // Same value as Objects.hash(OptionalType[, value]), without the varargs array.
+    int h = 31 + OptionalType.hashCode();
+    return present ? 31 * h + value.hashCode() : h;
   }
 
   @Override
