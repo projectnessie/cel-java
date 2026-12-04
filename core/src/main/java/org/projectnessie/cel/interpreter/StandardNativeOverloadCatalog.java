@@ -53,6 +53,8 @@ import static org.projectnessie.cel.common.types.Overloads.SizeList;
 import static org.projectnessie.cel.common.types.Overloads.SizeListInst;
 import static org.projectnessie.cel.common.types.Overloads.SizeMap;
 import static org.projectnessie.cel.common.types.Overloads.SizeMapInst;
+import static org.projectnessie.cel.common.types.Overloads.SizeString;
+import static org.projectnessie.cel.common.types.Overloads.SizeStringInst;
 import static org.projectnessie.cel.common.types.Overloads.SubtractDouble;
 import static org.projectnessie.cel.common.types.Overloads.SubtractInt64;
 
@@ -141,6 +143,8 @@ final class StandardNativeOverloadCatalog {
         mutable,
         implementations,
         org.projectnessie.cel.common.types.Overloads.Size,
+        SizeString,
+        SizeStringInst,
         SizeList,
         SizeListInst,
         SizeMap,

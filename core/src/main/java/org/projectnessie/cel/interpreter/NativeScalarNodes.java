@@ -575,6 +575,83 @@ final class NativeStringConcat extends EvalBinary implements NativeStringCapabil
   }
 }
 
+/**
+ * Standard string receiver predicate: {@code startsWith}, {@code endsWith}, or {@code contains}.
+ * CEL compares code points; for well-formed strings that is the same as comparing UTF-16 code
+ * units.
+ */
+final class NativeStringPredicate extends EvalBinary implements NativeBooleanCapability {
+  enum Kind {
+    STARTS_WITH,
+    ENDS_WITH,
+    CONTAINS
+  }
+
+  private final Kind kind;
+
+  NativeStringPredicate(
+      long id,
+      String function,
+      String overload,
+      Interpretable receiver,
+      Interpretable argument,
+      Kind kind) {
+    // No implementation: like established evaluation, error and unknown operands and the
+    // continuation go through the string receiver.
+    super(id, function, overload, receiver, argument, null, null);
+    this.kind = kind;
+  }
+
+  @SuppressWarnings("DuplicatedCode")
+  @Override
+  public boolean evalBoolean(Activation activation) {
+    String receiverValue = null;
+    String argumentValue = null;
+    Val receiverSlow = null;
+    Val argumentSlow = null;
+    try {
+      receiverValue = ((NativeStringCapability) lhs).evalString(activation);
+    } catch (ValueSignal signal) {
+      receiverSlow = signal.value;
+    }
+    try {
+      argumentValue = ((NativeStringCapability) rhs).evalString(activation);
+    } catch (ValueSignal signal) {
+      argumentSlow = signal.value;
+    }
+    if (receiverSlow != null || argumentSlow != null) {
+      return NativeScalarContinuations.booleanResult(
+          evalPrepared(
+              receiverSlow != null ? receiverSlow : stringOf(receiverValue),
+              argumentSlow != null ? argumentSlow : stringOf(argumentValue)));
+    }
+    return switch (kind) {
+      case STARTS_WITH -> receiverValue.startsWith(argumentValue);
+      case ENDS_WITH -> receiverValue.endsWith(argumentValue);
+      case CONTAINS -> receiverValue.contains(argumentValue);
+    };
+  }
+}
+
+/** Standard {@code size} of a string: its number of code points. */
+final class NativeStringSize extends EvalUnary implements NativeIntCapability {
+  NativeStringSize(
+      long id, String function, String overload, Interpretable argument, Overload implementation) {
+    super(id, function, overload, argument, implementation.operandTrait, implementation.unary);
+  }
+
+  @Override
+  public long evalInt(Activation activation) {
+    String value;
+    try {
+      value = ((NativeStringCapability) arg).evalString(activation);
+    } catch (ValueSignal signal) {
+      return NativeScalarContinuations.intResult(evalPrepared(signal.value));
+    }
+    return value.codePointCount(0, value.length());
+  }
+}
+
 class NativeScalarEq extends EvalEq implements NativeBooleanCapability {
   private final NativeScalarKind kind;
 

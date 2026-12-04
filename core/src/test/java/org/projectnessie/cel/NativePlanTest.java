@@ -140,7 +140,50 @@ class NativePlanTest {
         new Evaluation("x + 1", Map.of("x", Long.MAX_VALUE)),
         new Evaluation("x + 1", Map.of("x", "not an int")),
         new Evaluation("x + 1", Map.of("x", IntT.IntType)),
-        new Evaluation("x", Map.of()));
+        new Evaluation("x", Map.of()),
+        new Evaluation("s.startsWith('he')", Map.of("s", "hello")),
+        new Evaluation("s.startsWith('lo')", Map.of("s", "hello")),
+        new Evaluation("s.startsWith('')", Map.of("s", "")),
+        new Evaluation("s.startsWith('\uD83D\uDE00')", Map.of("s", "\uD83D\uDE00a")),
+        new Evaluation("s.endsWith('lo')", Map.of("s", "hello")),
+        new Evaluation("s.endsWith('he')", Map.of("s", "hello")),
+        new Evaluation("s.contains('ll')", Map.of("s", "hello")),
+        new Evaluation("s.contains('')", Map.of("s", "")),
+        new Evaluation("s.contains('x')", Map.of("s", "hello")),
+        new Evaluation("s.startsWith(key)", Map.of("s", "hello", "key", "hell")),
+        new Evaluation("s.startsWith(key)", Map.of("s", "hello", "key", 42L)),
+        new Evaluation("s.startsWith('he')", Map.of("s", 42L)),
+        new Evaluation("s.endsWith('he')", Map.of()),
+        new Evaluation("labels.name.startsWith('ce')", Map.of("labels", Map.of("name", "cel"))),
+        new Evaluation("labels.name.contains('e')", Map.of("labels", Map.of("other", "cel"))),
+        new Evaluation("s.startsWith('h') && s.endsWith('o')", Map.of("s", "hello")),
+        new Evaluation("!s.contains('x') || x > 0", Map.of("s", "xyz", "x", 1L)),
+        new Evaluation("size(s)", Map.of("s", "a\uD83D\uDE00b")),
+        new Evaluation("s.size()", Map.of("s", "")),
+        new Evaluation("size(s) + 1", Map.of("s", "hello")),
+        new Evaluation("size(s)", Map.of("s", 42L)),
+        new Evaluation("size(labels.name) > 2", Map.of("labels", Map.of("name", "cel"))));
+  }
+
+  @Test
+  void registeredStringFunctionsReplaceTheNativeStandardImplementation() {
+    Map<String, Object> input = Map.of("s", "hello");
+    for (String expression : List.of("s.startsWith('x')", "s.endsWith('x')", "s.contains('x')")) {
+      String function = expression.substring(2, expression.indexOf('('));
+      Program program =
+          env.program(compile(expression), functions(Overload.binary(function, (l, r) -> True)));
+      assertThat(((Prog) program).interpretable.getClass().getSimpleName())
+          .as(expression)
+          .isNotEqualTo("NativeIsland");
+      assertThat(program.eval(input).getVal()).as(expression).isSameAs(True);
+    }
+
+    Program size =
+        env.program(
+            compile("size(s)"),
+            functions(Overload.unary(Overloads.SizeString, value -> IntT.intOf(99L))));
+    assertThat(((Prog) size).interpretable.getClass().getSimpleName()).isNotEqualTo("NativeIsland");
+    assertThat(size.eval(input).getVal().intValue()).isEqualTo(99L);
   }
 
   @ParameterizedTest(name = "{index}: {0}")
@@ -150,7 +193,15 @@ class NativePlanTest {
   }
 
   @ParameterizedTest(name = "{index}: {0}")
-  @ValueSource(strings = {"s == 'value'", "s < 'value'"})
+  @ValueSource(
+      strings = {
+        "s == 'value'",
+        "s < 'value'",
+        "s.startsWith('value')",
+        "'value'.endsWith(s)",
+        "s.contains('value')",
+        "size(s)"
+      })
   void nullBackedStringOperationsUseTheCurrentCompatibilityPath(String expression) {
     Programs programs = programs(expression);
     Object input = Map.of("s", stringOf(null));
