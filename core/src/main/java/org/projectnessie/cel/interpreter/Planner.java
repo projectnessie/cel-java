@@ -683,6 +683,10 @@ final class Planner implements InterpretablePlanner {
     if (nativeScalar != null) {
       return nativeScalar;
     }
+    Interpretable stringPredicate = specializeStringPredicate(expr, resolvedFunc, args);
+    if (stringPredicate != null) {
+      return stringPredicate;
+    }
     Interpretable[] established = asEstablished(args);
     return switch (argCount) {
       case 0 -> planCallZero(expr, resolvedFunc.fnName, resolvedFunc.overloadId, fnDef);
@@ -910,6 +914,12 @@ final class Planner implements InterpretablePlanner {
         return new NativeDoubleNegate(
             expr.getId(), resolved.fnName, overload, argument, implementation);
       }
+      if ((overload.equals(Overloads.SizeString) || overload.equals(Overloads.SizeStringInst))
+          && argument instanceof NativeStringCapability
+          && hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
+        return new NativeStringSize(
+            expr.getId(), resolved.fnName, overload, argument, implementation);
+      }
       return null;
     }
     if (args.length != 2) {
@@ -963,6 +973,43 @@ final class Planner implements InterpretablePlanner {
           comparison);
     }
     return null;
+  }
+
+  /**
+   * Plans the standard string receiver functions {@code startsWith}, {@code endsWith}, and {@code
+   * contains}. They have no registered implementation: established evaluation dispatches them to
+   * the string value, so any registered function of the same name disables this.
+   */
+  private Interpretable specializeStringPredicate(
+      Expr expr, ResolvedFunction resolved, Interpretable[] args) {
+    if (!nativeScalarPlanning()
+        || resolved.implementation != null
+        || args.length != 2
+        || !(args[0] instanceof NativeStringCapability)
+        || !(args[1] instanceof NativeStringCapability)
+        || !hasPrimitiveType(expr.getId(), PrimitiveType.BOOL)) {
+      return null;
+    }
+    NativeStringPredicate.Kind kind =
+        switch (resolved.overloadId) {
+          case Overloads.StartsWithString -> NativeStringPredicate.Kind.STARTS_WITH;
+          case Overloads.EndsWithString -> NativeStringPredicate.Kind.ENDS_WITH;
+          case Overloads.ContainsString -> NativeStringPredicate.Kind.CONTAINS;
+          default -> null;
+        };
+    if (kind == null || !resolved.fnName.equals(standardStringPredicate(kind))) {
+      return null;
+    }
+    return new NativeStringPredicate(
+        expr.getId(), resolved.fnName, resolved.overloadId, args[0], args[1], kind);
+  }
+
+  private static String standardStringPredicate(NativeStringPredicate.Kind kind) {
+    return switch (kind) {
+      case STARTS_WITH -> Overloads.StartsWith;
+      case ENDS_WITH -> Overloads.EndsWith;
+      case CONTAINS -> Overloads.Contains;
+    };
   }
 
   private Interpretable specializeStandardRegexCall(

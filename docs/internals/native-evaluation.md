@@ -38,6 +38,11 @@ remain in representations such as Java `long`, `double`, `boolean`, `String`, or
 capability. An island boundary converts that island's result to a CEL `Val`; when a native island is
 the program root, that conversion happens at the program boundary.
 
+Supported scalar operations include arithmetic, comparisons, equality, logical operators,
+conditionals, string concatenation, string `size`, and the standard string functions `startsWith`,
+`endsWith`, and `contains`. A program that registers its own implementation of one of these
+functions or overloads uses that implementation through established planning.
+
 More generally, specialized and established nodes can coexist in one plan. Supported native
 capabilities compose across a subtree, while general CEL-value methods remain available at
 established boundaries. An unsupported child therefore does not require a second all-or-nothing

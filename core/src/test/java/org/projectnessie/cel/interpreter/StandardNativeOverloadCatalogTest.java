@@ -30,6 +30,8 @@ import static org.projectnessie.cel.common.types.Overloads.SizeList;
 import static org.projectnessie.cel.common.types.Overloads.SizeListInst;
 import static org.projectnessie.cel.common.types.Overloads.SizeMap;
 import static org.projectnessie.cel.common.types.Overloads.SizeMapInst;
+import static org.projectnessie.cel.common.types.Overloads.SizeString;
+import static org.projectnessie.cel.common.types.Overloads.SizeStringInst;
 import static org.projectnessie.cel.common.types.pb.ProtoTypeRegistry.newEmptyRegistry;
 import static org.projectnessie.cel.interpreter.Activation.emptyActivation;
 import static org.projectnessie.cel.interpreter.AttributeFactory.newAttributeFactory;
@@ -76,7 +78,7 @@ class StandardNativeOverloadCatalogTest {
         .containsExactly(InList, InMap);
     assertThat(StandardNativeOverloadCatalog.descriptors(size))
         .extracting(NativeOverloadDescriptor::overloadId)
-        .containsExactly(SizeList, SizeListInst, SizeMap, SizeMapInst);
+        .containsExactly(SizeString, SizeStringInst, SizeList, SizeListInst, SizeMap, SizeMapInst);
 
     Overload replacement = Overload.binary(Operator.Index, (left, right) -> intOf(99L));
     assertThat(StandardNativeOverloadCatalog.find(replacement, Operator.Index.id, IndexList))
