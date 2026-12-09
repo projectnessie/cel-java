@@ -196,25 +196,25 @@ final class Planner implements InterpretablePlanner {
     if (decorators.length == 0) {
       if (nativeScalarPlanning()) {
         if (hasPrimitiveType(id, PrimitiveType.INT64)) {
-          return new NativeIntIdent(id, identName, adapter);
+          return new NativeIntIdent(id, identName, adapter, partialEval());
         }
         if (hasPrimitiveType(id, PrimitiveType.UINT64)) {
-          return new NativeUintIdent(id, identName, adapter);
+          return new NativeUintIdent(id, identName, adapter, partialEval());
         }
         if (hasPrimitiveType(id, PrimitiveType.BOOL)) {
-          return new NativeBooleanIdent(id, identName, adapter);
+          return new NativeBooleanIdent(id, identName, adapter, partialEval());
         }
         if (hasPrimitiveType(id, PrimitiveType.DOUBLE)) {
-          return new NativeDoubleIdent(id, identName, adapter);
+          return new NativeDoubleIdent(id, identName, adapter, partialEval());
         }
         if (hasPrimitiveType(id, PrimitiveType.STRING)) {
-          return new NativeStringIdent(id, identName, adapter);
+          return new NativeStringIdent(id, identName, adapter, partialEval());
         }
         if (hasNullType(id)) {
-          return new NativeNullIdent(id, identName, adapter);
+          return new NativeNullIdent(id, identName, adapter, partialEval());
         }
       }
-      return new EvalIdent(id, identName, adapter);
+      return new EvalIdent(id, identName, adapter, partialEval());
     }
     return new EvalAttr(adapter, attrFactory.absoluteAttribute(id, identName));
   }
@@ -945,14 +945,19 @@ final class Planner implements InterpretablePlanner {
    * a relative attribute based on the return of a function call or operation.
    */
   Interpretable planCallIndex(Expr expr, ResolvedFunction resolvedFunction, Interpretable... args) {
-    Interpretable op = asEstablished(args[0]);
+    Call call = expr.getCallExpr();
+    Expr operandExpr = call.hasTarget() ? call.getTarget() : call.getArgs(0);
+    // Like a field selection, an index into a checked variable reads the variable as an attribute,
+    // so the qualifier uses the host value directly instead of adapting all of it first.
+    Interpretable op =
+        args[0] instanceof EvalIdent && isCheckedVariable(operandExpr)
+            ? planSelectOperand(operandExpr)
+            : asEstablished(args[0]);
     Interpretable ind = args[1];
     InterpretableAttribute opAttr = relativeAttr(op.id(), op);
     if (opAttr == null) {
       return null;
     }
-    Call call = expr.getCallExpr();
-    Expr operandExpr = call.hasTarget() ? call.getTarget() : call.getArgs(0);
     Type opType = typeMap.get(operandExpr.getId());
     if (ind instanceof InterpretableConst indConst) {
       Qualifier qual = attrFactory.newQualifier(opType, expr.getId(), indConst.value());
@@ -1006,6 +1011,10 @@ final class Planner implements InterpretablePlanner {
     return hasNullType(expr.getId())
         ? new NativeNullAttr(expr.getId(), adapter, attribute.attr())
         : attribute;
+  }
+
+  private boolean partialEval() {
+    return attrFactory instanceof AttributePattern.PartialAttributeFactory;
   }
 
   private boolean isCheckedVariable(Expr expression) {

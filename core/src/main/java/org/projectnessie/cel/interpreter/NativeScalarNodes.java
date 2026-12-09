@@ -155,8 +155,8 @@ final class NativeNullConst extends EvalConst implements NativeNullCapability {
 }
 
 final class NativeIntIdent extends EvalIdent implements NativeIntCapability {
-  NativeIntIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeIntIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override
@@ -166,8 +166,8 @@ final class NativeIntIdent extends EvalIdent implements NativeIntCapability {
 }
 
 final class NativeUintIdent extends EvalIdent implements NativeUintCapability {
-  NativeUintIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeUintIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override
@@ -177,8 +177,8 @@ final class NativeUintIdent extends EvalIdent implements NativeUintCapability {
 }
 
 final class NativeBooleanIdent extends EvalIdent implements NativeBooleanCapability {
-  NativeBooleanIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeBooleanIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override
@@ -188,8 +188,8 @@ final class NativeBooleanIdent extends EvalIdent implements NativeBooleanCapabil
 }
 
 final class NativeDoubleIdent extends EvalIdent implements NativeDoubleCapability {
-  NativeDoubleIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeDoubleIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override
@@ -199,8 +199,8 @@ final class NativeDoubleIdent extends EvalIdent implements NativeDoubleCapabilit
 }
 
 final class NativeStringIdent extends EvalIdent implements NativeStringCapability {
-  NativeStringIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeStringIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override
@@ -210,8 +210,8 @@ final class NativeStringIdent extends EvalIdent implements NativeStringCapabilit
 }
 
 final class NativeNullIdent extends EvalIdent implements NativeNullCapability {
-  NativeNullIdent(long id, String name, TypeAdapter adapter) {
-    super(id, name, adapter);
+  NativeNullIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
+    super(id, name, adapter, partialEval);
   }
 
   @Override

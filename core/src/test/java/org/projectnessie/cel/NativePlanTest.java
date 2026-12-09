@@ -45,6 +45,7 @@ import com.google.api.expr.v1alpha1.Type;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -605,15 +606,67 @@ class NativePlanTest {
     assertThat(program.eval(Map.of("x", 40L)).getVal().intValue()).isEqualTo(42L);
   }
 
-  @Test
-  void preservesPartialActivationUnknowns() {
-    Ast ast = compile("x + 1");
-    Prog nativeProgram = (Prog) env.program(ast);
-    Prog interpreterProgram =
-        (Prog) env.program(ast, evalOptions(OptPartialEval, OptDisableNativeEval));
-    Object vars = partialVars(Map.of("x", 41L), attributePattern("x"));
+  @ParameterizedTest
+  @ValueSource(strings = {"x + 1", "attrs['answer'] + 1", "attrs.answer + 1"})
+  void variablePatternsProduceUnknownsOnlyWithPartialEval(String expression) {
+    Ast ast = compile(expression);
+    Object vars =
+        partialVars(
+            Map.of("x", 41L, "attrs", Map.of("answer", 41L)),
+            attributePattern("x"),
+            attributePattern("attrs"));
 
-    assertEquivalent(nativeProgram.eval(vars).getVal(), interpreterProgram.eval(vars).getVal());
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal().intValue())
+          .isEqualTo(42L);
+    }
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {OptPartialEval}, {OptPartialEval, OptOptimize}, {OptPartialEval, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+          .isInstanceOf(UnknownT.class);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"b || true", "!(b && false)", "x > 0 || true", "attrs['a'] > 0 || true"})
+  void resolverExceptionsAreErrorsThatLogicalOperatorsAbsorb(String expression) {
+    Ast ast = compile(expression);
+    Supplier<Object> failing =
+        () -> {
+          throw new IllegalArgumentException("unavailable");
+        };
+    Map<String, Object> vars = Map.of("b", failing, "x", failing, "attrs", failing);
+
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal()).isSameAs(True);
+    }
+    Val error = env.program(compile("b")).eval(vars).getVal();
+    assertThat(error).isInstanceOf(Err.class);
+    assertThat(error.toString()).contains("unavailable");
+  }
+
+  @Test
+  void constantIndexOnACheckedVariableUsesTheHostMapLookup() {
+    TreeMap<String, Long> attrs = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    attrs.put("Answer", 41L);
+    for (String expression : new String[] {"attrs['answer'] + 1", "attrs.answer + 1"}) {
+      Ast ast = compile(expression);
+      for (EvalOption[] options :
+          new EvalOption[][] {
+            {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+          }) {
+        assertThat(env.program(ast, evalOptions(options)).eval(Map.of("attrs", attrs)).getVal())
+            .isEqualTo(intOf(42));
+      }
+    }
   }
 
   @Test

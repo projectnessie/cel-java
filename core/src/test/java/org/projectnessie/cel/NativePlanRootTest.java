@@ -273,7 +273,9 @@ class NativePlanRootTest {
                       assertThat(integrated.interpretable.eval(activation).intValue())
                           .isEqualTo(41L);
                       assertThat(resolutions).hasValue(1);
-                      assertThat(values.gets()).isEqualTo(expression.indexOf('[') < 0 ? 1 : 0);
+                      // One key lookup on the host map, without adapting the whole map first.
+                      assertThat(values.gets()).isEqualTo(1);
+                      assertThat(values.iterations()).isZero();
                     }));
   }
 
@@ -573,6 +575,7 @@ class NativePlanRootTest {
 
   private static final class CountingMap extends HashMap<String, Object> {
     private int gets;
+    private int iterations;
 
     @Override
     public Object get(Object key) {
@@ -580,8 +583,18 @@ class NativePlanRootTest {
       return super.get(key);
     }
 
+    @Override
+    public Set<Map.Entry<String, Object>> entrySet() {
+      iterations++;
+      return super.entrySet();
+    }
+
     int gets() {
       return gets;
+    }
+
+    int iterations() {
+      return iterations;
     }
   }
 

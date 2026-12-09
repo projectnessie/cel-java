@@ -74,21 +74,27 @@ abstract class AbstractEvalLhsRhs extends AbstractEval implements Coster {
   }
 }
 
-/** Evaluates a checked top-level variable directly from the activation. */
+/**
+ * Evaluates a checked top-level variable directly from the activation, with the same results as the
+ * configured attribute factory's absolute attribute.
+ */
 class EvalIdent extends AbstractEval implements Coster {
   protected final String name;
   protected final TypeAdapter adapter;
+  // Unknown attribute patterns apply only with partial evaluation, as for attributes.
+  private final boolean partialEval;
 
-  EvalIdent(long id, String name, TypeAdapter adapter) {
+  EvalIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
     super(id);
     this.name = Objects.requireNonNull(name);
     this.adapter = Objects.requireNonNull(adapter);
+    this.partialEval = partialEval;
   }
 
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
+    if (partialEval && ctx instanceof PartialActivation partialActivation) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -101,6 +107,8 @@ class EvalIdent extends AbstractEval implements Coster {
       value = ctx.resolve(name);
     } catch (ErrException failure) {
       return failure.getErr();
+    } catch (Exception failure) {
+      return newErr(failure, failure.toString());
     }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
@@ -111,7 +119,7 @@ class EvalIdent extends AbstractEval implements Coster {
 
   @SuppressWarnings("DuplicatedCode")
   protected final Object resolveRaw(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
+    if (partialEval && ctx instanceof PartialActivation partialActivation) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -124,6 +132,8 @@ class EvalIdent extends AbstractEval implements Coster {
       value = ctx.resolve(name);
     } catch (ErrException failure) {
       return failure.getErr();
+    } catch (Exception failure) {
+      return newErr(failure, failure.toString());
     }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
