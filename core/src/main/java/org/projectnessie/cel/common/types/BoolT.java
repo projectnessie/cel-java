@@ -22,7 +22,6 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import com.google.protobuf.Any;
 import com.google.protobuf.BoolValue;
 import com.google.protobuf.Value;
-import java.util.Objects;
 import org.projectnessie.cel.common.types.ref.BaseVal;
 import org.projectnessie.cel.common.types.ref.Type;
 import org.projectnessie.cel.common.types.ref.TypeEnum;
@@ -142,6 +141,7 @@ public final class BoolT extends BaseVal implements Comparer, Negater {
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), b);
+    // Same value as Objects.hash(super.hashCode(), b), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Boolean.hashCode(b);
   }
 }

@@ -418,7 +418,8 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), t);
+    // Same value as Objects.hash(super.hashCode(), t), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(t);
   }
 
   static Val timestampGetFullYear(ZonedDateTime t) {

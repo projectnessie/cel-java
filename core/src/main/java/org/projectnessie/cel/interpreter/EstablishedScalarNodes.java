@@ -18,19 +18,26 @@ package org.projectnessie.cel.interpreter;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchAttributeException;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
+import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 import static org.projectnessie.cel.interpreter.Coster.Cost.OneOne;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 
 import java.util.Objects;
+import org.projectnessie.cel.OperationAbortedException;
+import org.projectnessie.cel.OperationAbortedException.Phase;
+import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.common.operators.Operator;
+import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.Overloads;
+import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Negater;
 import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.interpreter.Activation.PartialActivation;
 import org.projectnessie.cel.interpreter.AttributeFactory.Attribute;
 import org.projectnessie.cel.interpreter.Interpretable.InterpretableAttribute;
@@ -73,21 +80,28 @@ abstract class AbstractEvalLhsRhs extends AbstractEval implements Coster {
   }
 }
 
-/** Evaluates a checked top-level variable directly from the activation. */
+/**
+ * Evaluates a checked top-level variable directly from the activation, with the same results as the
+ * configured attribute factory's absolute attribute.
+ */
 class EvalIdent extends AbstractEval implements Coster {
   protected final String name;
   protected final TypeAdapter adapter;
+  // Unknown attribute patterns apply only with partial evaluation, as for attributes.
+  private final boolean partialEval;
 
-  EvalIdent(long id, String name, TypeAdapter adapter) {
+  EvalIdent(long id, String name, TypeAdapter adapter, boolean partialEval) {
     super(id);
     this.name = Objects.requireNonNull(name);
     this.adapter = Objects.requireNonNull(adapter);
+    this.partialEval = partialEval;
   }
 
   @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
+    PartialActivation partialActivation = partialEval ? PartialActivations.find(ctx, name) : null;
+    if (partialActivation != null) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -95,7 +109,17 @@ class EvalIdent extends AbstractEval implements Coster {
       }
     }
 
-    Object value = ctx.resolve(name);
+    Object value;
+    try {
+      value = ctx.resolve(name);
+    } catch (ErrException failure) {
+      return failure.getErr();
+    } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
+      return newErr(failure, failure.toString());
+    }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());
@@ -105,7 +129,8 @@ class EvalIdent extends AbstractEval implements Coster {
 
   @SuppressWarnings("DuplicatedCode")
   protected final Object resolveRaw(Activation ctx) {
-    if (ctx instanceof PartialActivation partialActivation) {
+    PartialActivation partialActivation = partialEval ? PartialActivations.find(ctx, name) : null;
+    if (partialActivation != null) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
         if (pattern.variableMatches(name)) {
           return unknownOf(id);
@@ -113,7 +138,17 @@ class EvalIdent extends AbstractEval implements Coster {
       }
     }
 
-    Object value = ctx.resolve(name);
+    Object value;
+    try {
+      value = ctx.resolve(name);
+    } catch (ErrException failure) {
+      return failure.getErr();
+    } catch (Exception failure) {
+      if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
+      return newErr(failure, failure.toString());
+    }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());
@@ -133,6 +168,28 @@ class EvalIdent extends AbstractEval implements Coster {
 }
 
 /** Checked aggregate identifier whose ordinary evaluation uses exact checked materialization. */
+class EvalExactAggregateIdent extends EvalIdent {
+  final CheckedAggregateMaterializer materializer;
+
+  EvalExactAggregateIdent(
+      long id,
+      String name,
+      TypeAdapter adapter,
+      CheckedAggregateMaterializer materializer,
+      boolean partialEval) {
+    super(id, name, adapter, partialEval);
+    this.materializer = materializer;
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Object value = resolveRaw(ctx);
+    return value instanceof Val val && isUnknownOrError(val)
+        ? val
+        : materializer.materialize(value);
+  }
+}
+
 class EvalConst extends AbstractEval implements InterpretableConst, Coster {
   private final Val val;
 
@@ -420,6 +477,59 @@ class EvalBinary extends AbstractEvalLhsRhs implements InterpretableCall {
   }
 }
 
+/** Exact built-in string {@code matches} call using the program's selected regex engine. */
+final class EvalRegex extends EvalBinary {
+  private final RegexEngine regexEngine;
+  // Compiled while planning when the pattern operand is a string constant, else null.
+  private final RegexSupport.PlannedRegex constantPattern;
+
+  EvalRegex(
+      long id,
+      String function,
+      String overload,
+      Interpretable lhs,
+      Interpretable rhs,
+      RegexEngine regexEngine,
+      BinaryOp implementation,
+      Trait trait) {
+    super(id, function, overload, lhs, rhs, trait, implementation);
+    this.regexEngine = Objects.requireNonNull(regexEngine);
+    this.constantPattern =
+        rhs instanceof InterpretableConst constant && constant.value() instanceof StringT pattern
+            ? RegexSupport.PlannedRegex.compile(regexEngine, (String) pattern.value())
+            : null;
+  }
+
+  @Override
+  public Val eval(Activation ctx) {
+    Val left = lhs.eval(ctx);
+    Val right = rhs.eval(ctx);
+    if (left instanceof StringT input && right instanceof StringT expression) {
+      if (constantPattern != null && constantPattern.error() != null) {
+        return constantPattern.error();
+      }
+      try {
+        OperationCheckpoints.checkpoint(Phase.EVALUATE);
+        var matched =
+            constantPattern != null
+                ? constantPattern.pattern().find((String) input.value())
+                : RegexSupport.find(
+                    regexEngine, (String) expression.value(), (String) input.value());
+        OperationCheckpoints.checkpointNow(Phase.EVALUATE);
+        return boolOf(matched);
+      } catch (OperationAbortedException failure) {
+        throw failure;
+      } catch (Exception failure) {
+        if (failure instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+          throw aborted;
+        }
+        return newErr(failure, "%s", failure.getMessage());
+      }
+    }
+    return evalPrepared(left, right);
+  }
+}
+
 /** Evaluates an attribute value. */
 class EvalAttr extends AbstractEval
     implements InterpretableAttribute, Coster, AttributeFactory.Qualifier, Attribute {
@@ -458,6 +568,9 @@ class EvalAttr extends AbstractEval
     try {
       return adapter.nativeToValue(attr.resolve(ctx));
     } catch (Exception e) {
+      if (e instanceof org.projectnessie.cel.OperationAbortedException aborted) {
+        throw aborted;
+      }
       return newErr(e, e.toString());
     }
   }
