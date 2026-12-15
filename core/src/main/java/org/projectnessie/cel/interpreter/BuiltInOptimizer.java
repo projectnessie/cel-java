@@ -45,6 +45,11 @@ final class BuiltInOptimizer implements InterpretableDecorator {
 
   private BuiltInOptimizer() {}
 
+  /**
+   * With native planning, the planner applies these rules itself instead of this decorator (see
+   * {@code PlanningPolicy.NATIVE_OPTIMIZED}). A new rule must also be applied there, and covered by
+   * {@code NativePlanTest.optimizerRulesFoldTheSameWithNativePlanning}.
+   */
   @Override
   public Interpretable decorate(Interpretable interpretable) {
     if (interpretable instanceof EvalList list) {

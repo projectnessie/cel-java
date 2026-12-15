@@ -108,8 +108,8 @@ public interface Interpreter {
    * Builds an interpreter with planning-time permission to use native specializations for eligible
    * checked expressions.
    *
-   * <p>Native planning remains disabled for unchecked expressions and whenever decorators are
-   * supplied directly to {@link #newInterpretable}.
+   * <p>Native planning remains disabled for unchecked expressions and whenever decorators other
+   * than the single {@link #optimize()} decorator are supplied to {@link #newInterpretable}.
    */
   static Interpreter newInterpreter(
       Dispatcher dispatcher,

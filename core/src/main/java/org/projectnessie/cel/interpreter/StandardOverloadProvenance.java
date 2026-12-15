@@ -17,7 +17,10 @@ package org.projectnessie.cel.interpreter;
 
 import com.google.api.expr.v1alpha1.Expr;
 import com.google.api.expr.v1alpha1.Reference;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.interpreter.functions.Overload;
@@ -43,12 +46,17 @@ final class StandardOverloadProvenance {
     if (implementation == null) {
       return isIntrinsicStandard(function, reference.getOverloadId(0));
     }
-    for (Overload standard : Overload.standardOverloads()) {
-      if (standard == implementation && standard.operator.equals(function)) {
-        return true;
-      }
+    return StandardOverloads.SET.contains(implementation)
+        && implementation.operator.equals(function);
+  }
+
+  private static final class StandardOverloads {
+    // Identity, since a replacement with an equal name and behavior is not the standard overload.
+    static final Set<Overload> SET = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    static {
+      Collections.addAll(SET, Overload.standardOverloads());
     }
-    return false;
   }
 
   private static boolean isIntrinsicStandard(String function, String overload) {

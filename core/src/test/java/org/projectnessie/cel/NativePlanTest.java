@@ -39,6 +39,7 @@ import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
+import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 
 import com.google.api.expr.v1alpha1.Type;
@@ -65,6 +66,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
@@ -80,6 +82,7 @@ import org.projectnessie.cel.common.types.traits.Adder;
 import org.projectnessie.cel.common.types.traits.Trait;
 import org.projectnessie.cel.interpreter.ActivationFunction;
 import org.projectnessie.cel.interpreter.Interpretable;
+import org.projectnessie.cel.interpreter.PlanShapes;
 import org.projectnessie.cel.interpreter.functions.Overload;
 
 class NativePlanTest {
@@ -99,6 +102,8 @@ class NativePlanTest {
               Decls.newVar("t", Decls.Timestamp),
               Decls.newVar("xs", Decls.newListType(Decls.Dyn)),
               Decls.newVar("names", Decls.newMapType(Decls.Int, Decls.String)),
+              Decls.newVar("ua", Decls.Uint),
+              Decls.newVar("ub", Decls.Uint),
               Decls.newVar("labels", Decls.newMapType(Decls.String, Decls.String)),
               Decls.newVar("numbers", Decls.newListType(Decls.Int)),
               Decls.newVar("doubles", Decls.newListType(Decls.Double)),
@@ -521,8 +526,7 @@ class NativePlanTest {
     Ast topLevelIndexAst = compile(untrustedEnv, "numbers[0]");
     Prog untrustedTopLevelIndex = (Prog) untrustedEnv.program(topLevelIndexAst, functions(index));
     assertCurrentPlan(untrustedTopLevelIndex);
-    assertThat(untrustedTopLevelIndex.interpretable.getClass().getSimpleName())
-        .isNotEqualTo("NativeIsland");
+    assertThat(PlanShapes.isNativeIsland(untrustedTopLevelIndex.interpretable)).isFalse();
     assertThat(untrustedTopLevelIndex.eval(Map.of("numbers", new long[] {1L})).getVal().intValue())
         .isEqualTo(1L);
 
@@ -675,6 +679,97 @@ class NativePlanTest {
             .isEqualTo(intOf(42));
       }
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ua < ub", "ua <= ub", "ua > ub", "ua >= ub", "ua < ub || ub < ua"})
+  void uintComparisonsArePlannedNatively(String expression) {
+    // The maximum uint is negative as a signed long, so a signed comparison would be wrong.
+    assertExpression(expression, Map.of("ua", ULong.valueOf(1L), "ub", ULong.valueOf(-1L)));
+    assertExpression(expression, Map.of("ua", ULong.valueOf(-1L), "ub", ULong.valueOf(-1L)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "d < e",
+        "d <= e",
+        "d > e",
+        "d >= e",
+        "e < d",
+        "dyn(x) < d",
+        "dyn(x) >= d",
+        "double('NaN') > 1.0",
+        "double('NaN') <= double('NaN')"
+      })
+  void orderingComparisonsWithNaNAreFalse(String expression) {
+    Ast ast = compile(expression);
+    Map<String, Object> vars = Map.of("d", Double.NaN, "e", 1.0d, "x", 1L);
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+          .describedAs(expression)
+          .isSameAs(False);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "[1, 2]",
+        "{'a': 1}",
+        "[int('1'), 2]",
+        "{'a': [string(1)]}",
+        "int('42')",
+        "double('1.5')",
+        "string(1)",
+        "x in [1, 2, 3]",
+        "s in ['a', 'b']"
+      })
+  void optimizerRulesFoldTheSameWithNativePlanning(String expression) {
+    // Native planning applies the optimizer rules itself, so the folded plans must agree.
+    Ast ast = compile(expression);
+    Interpretable nativePlan = ((Prog) env.program(ast, evalOptions(OptOptimize))).interpretable;
+    Interpretable establishedPlan =
+        ((Prog) env.program(ast, evalOptions(OptOptimize, OptDisableNativeEval))).interpretable;
+    assertThat(nativePlan instanceof Interpretable.InterpretableConst)
+        .describedAs(expression)
+        .isEqualTo(establishedPlan instanceof Interpretable.InterpretableConst);
+    assertThat(PlanShapes.isConstantSetMembership(nativePlan))
+        .describedAs(expression)
+        .isEqualTo(PlanShapes.isConstantSetMembership(establishedPlan));
+    assertThat(
+            establishedPlan instanceof Interpretable.InterpretableConst
+                || PlanShapes.isConstantSetMembership(establishedPlan))
+        .describedAs("%s is folded by the optimizer", expression)
+        .isTrue();
+  }
+
+  @Test
+  void celValueInputsMatchEstablishedEvaluation() {
+    assertExpression(
+        "x + y > 0 && b && s + 'a' == 'ba' && d * e > 1.0",
+        Map.of(
+            "x", intOf(1),
+            "y", intOf(2),
+            "b", True,
+            "s", stringOf("b"),
+            "d", doubleOf(1.5),
+            "e", doubleOf(2.0)));
+    assertExpression("ua < ub", Map.of("ua", uintOf(1L), "ub", uintOf(2L)));
+  }
+
+  @Test
+  void variableArgumentsOfEstablishedCallsAreNotReAdapted() {
+    Prog program = (Prog) env.program(compile("s.startsWith(wordTarget)"));
+    assertThat(program.interpretable).isInstanceOf(Interpretable.InterpretableCall.class);
+    // A plain read returns the resolved value as is, so it needs no native island.
+    assertThat(((Interpretable.InterpretableCall) program.interpretable).args())
+        .noneMatch(PlanShapes::isNativeIsland);
+    assertThat(program.eval(Map.of("s", stringOf("cel"), "wordTarget", "c")).getVal())
+        .isSameAs(True);
   }
 
   @Test
@@ -885,17 +980,44 @@ class NativePlanTest {
   void immutablePlanCanBeEvaluatedConcurrently() throws Exception {
     Prog program = (Prog) env.program(compile("(x + 1) * (y - 2)"));
     assertIntegratedPlan(program, "(x + 1) * (y - 2)");
+    // Conditionals, map lookups, and comprehensions with native bodies share the immutable plan
+    // too.
+    String mixedExpression =
+        "(b ? attrs['answer'] : x) + numbers.filter(n, n > x).size()"
+            + " + (numbers.exists(n, n == target) ? 1 : 0)";
+    Ast mixedAst = compile(mixedExpression);
+    Prog mixed = (Prog) env.program(mixedAst);
+    Prog mixedEstablished = (Prog) env.program(mixedAst, evalOptions(OptDisableNativeEval));
     ExecutorService executor = Executors.newFixedThreadPool(4);
     try {
       List<Future<Long>> results = new ArrayList<>();
+      List<Future<Val>> mixedResults = new ArrayList<>();
+      List<Map<String, Object>> mixedInputs = new ArrayList<>();
       for (int i = 0; i < 200; i++) {
         long value = i;
         results.add(
             executor.submit(
                 () -> program.eval(Map.of("x", value, "y", value + 4L)).getVal().intValue()));
+        Map<String, Object> input =
+            Map.of(
+                "b",
+                i % 2 == 0,
+                "attrs",
+                Map.of("answer", value),
+                "x",
+                value % 7,
+                "numbers",
+                List.of(1L, 5L, 9L, value),
+                "target",
+                value % 11);
+        mixedInputs.add(input);
+        mixedResults.add(executor.submit(() -> mixed.eval(input).getVal()));
       }
       for (int i = 0; i < results.size(); i++) {
         assertThat(results.get(i).get(5, SECONDS)).isEqualTo((long) (i + 1) * (i + 2));
+        assertEquivalent(
+            mixedResults.get(i).get(5, SECONDS),
+            mixedEstablished.eval(mixedInputs.get(i)).getVal());
       }
     } finally {
       executor.shutdownNow();
@@ -931,22 +1053,19 @@ class NativePlanTest {
   }
 
   private static Interpretable assertIntegratedPlan(Prog program, String description) {
-    assertThat(program.interpretable.getClass().getSimpleName())
-        .as(description)
-        .isEqualTo("NativeIsland");
+    // A plain variable or field read is native without an island, since it returns its value as is.
+    assertThat(PlanShapes.isNative(program.interpretable)).as(description).isTrue();
     return program.interpretable;
   }
 
   private static void assertCurrentPlan(Prog program) {
     assertThat(program.interpretable).isNotNull();
-    assertThat(program.interpretable.getClass().getSimpleName()).isNotEqualTo("NativeIsland");
+    assertThat(PlanShapes.isNative(program.interpretable)).isFalse();
   }
 
   private static void assertCurrentPlan(Prog program, String description) {
     assertThat(program.interpretable).as(description).isNotNull();
-    assertThat(program.interpretable.getClass().getSimpleName())
-        .as(description)
-        .isNotEqualTo("NativeIsland");
+    assertThat(PlanShapes.isNative(program.interpretable)).as(description).isFalse();
   }
 
   private static void assertEstablishedRoot(

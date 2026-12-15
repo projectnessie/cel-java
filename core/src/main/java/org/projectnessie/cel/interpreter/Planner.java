@@ -50,7 +50,6 @@ import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.UintT;
-import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
 import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
@@ -301,9 +300,7 @@ final class Planner implements InterpretablePlanner {
     boolean exactField =
         fieldType != null
             && provider instanceof StandardScalarFieldProvider
-            && !operandType.getMessageType().startsWith("google.protobuf.")
-            && (provider instanceof ProtoTypeRegistry
-                || hasPrimitiveType(expr.getId(), PrimitiveType.STRING));
+            && !operandType.getMessageType().startsWith("google.protobuf.");
     return exactMap || exactField ? specializeScalarAttribute(expr, attribute) : attribute;
   }
 
@@ -561,10 +558,6 @@ final class Planner implements InterpretablePlanner {
       if (args[0] instanceof NativeIntCapability
           && args[1] instanceof NativeIntCapability
           && hasPrimitiveType(expr.getId(), PrimitiveType.INT64)) {
-        if (arithmetic == NativeArithmetic.ADD) {
-          return new NativeIntAdd(
-              expr.getId(), resolved.fnName, overload, args[0], args[1], implementation);
-        }
         return new NativeIntBinary(
             expr.getId(), resolved.fnName, overload, args[0], args[1], implementation, arithmetic);
       }
@@ -1390,10 +1383,13 @@ final class Planner implements InterpretablePlanner {
   }
 
   private Interpretable asEstablished(Interpretable argument) {
-    // Native constants already hold their CEL value; wrapping them would re-adapt on each eval.
+    // Native constants already hold their CEL value, and plain variable and field reads return the
+    // resolved value as is; wrapping them would unwrap and re-adapt the value on each eval.
     if (policy.nativeSpecializationPermitted()
         && NativeIsland.supports(argument)
-        && !(argument instanceof InterpretableConst)) {
+        && !(argument instanceof InterpretableConst)
+        && !(argument instanceof EvalIdent)
+        && !(argument instanceof NativeScalarAttr)) {
       return new NativeIsland(argument, adapter);
     }
     return argument;

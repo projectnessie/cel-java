@@ -27,8 +27,10 @@ import static org.projectnessie.cel.common.types.Overloads.GreaterEqualsBool;
 import static org.projectnessie.cel.common.types.Overloads.GreaterEqualsDouble;
 import static org.projectnessie.cel.common.types.Overloads.GreaterEqualsInt64;
 import static org.projectnessie.cel.common.types.Overloads.GreaterEqualsString;
+import static org.projectnessie.cel.common.types.Overloads.GreaterEqualsUint64;
 import static org.projectnessie.cel.common.types.Overloads.GreaterInt64;
 import static org.projectnessie.cel.common.types.Overloads.GreaterString;
+import static org.projectnessie.cel.common.types.Overloads.GreaterUint64;
 import static org.projectnessie.cel.common.types.Overloads.InList;
 import static org.projectnessie.cel.common.types.Overloads.InMap;
 import static org.projectnessie.cel.common.types.Overloads.IndexList;
@@ -39,8 +41,10 @@ import static org.projectnessie.cel.common.types.Overloads.LessEqualsBool;
 import static org.projectnessie.cel.common.types.Overloads.LessEqualsDouble;
 import static org.projectnessie.cel.common.types.Overloads.LessEqualsInt64;
 import static org.projectnessie.cel.common.types.Overloads.LessEqualsString;
+import static org.projectnessie.cel.common.types.Overloads.LessEqualsUint64;
 import static org.projectnessie.cel.common.types.Overloads.LessInt64;
 import static org.projectnessie.cel.common.types.Overloads.LessString;
+import static org.projectnessie.cel.common.types.Overloads.LessUint64;
 import static org.projectnessie.cel.common.types.Overloads.LogicalNot;
 import static org.projectnessie.cel.common.types.Overloads.ModuloInt64;
 import static org.projectnessie.cel.common.types.Overloads.MultiplyDouble;
@@ -107,13 +111,22 @@ final class StandardNativeOverloadCatalog {
     bind(mutable, implementations, Operator.Multiply.id, MultiplyInt64, MultiplyDouble);
     bind(mutable, implementations, Operator.Divide.id, DivideInt64, DivideDouble);
     bind(mutable, implementations, Operator.Modulo.id, ModuloInt64);
-    bind(mutable, implementations, Operator.Less.id, LessBool, LessInt64, LessDouble, LessString);
+    bind(
+        mutable,
+        implementations,
+        Operator.Less.id,
+        LessBool,
+        LessInt64,
+        LessUint64,
+        LessDouble,
+        LessString);
     bind(
         mutable,
         implementations,
         Operator.LessEquals.id,
         LessEqualsBool,
         LessEqualsInt64,
+        LessEqualsUint64,
         LessEqualsDouble,
         LessEqualsString);
     bind(
@@ -122,6 +135,7 @@ final class StandardNativeOverloadCatalog {
         Operator.Greater.id,
         GreaterBool,
         GreaterInt64,
+        GreaterUint64,
         GreaterDouble,
         GreaterString);
     bind(
@@ -130,6 +144,7 @@ final class StandardNativeOverloadCatalog {
         Operator.GreaterEquals.id,
         GreaterEqualsBool,
         GreaterEqualsInt64,
+        GreaterEqualsUint64,
         GreaterEqualsDouble,
         GreaterEqualsString);
     bind(mutable, implementations, Operator.Index.id, IndexList, IndexMap);

@@ -110,5 +110,3 @@ final class NativeNullAttr extends NativeScalarAttr implements NativeNullCapabil
     NativeSupport.nullValue(adapter, resolveNative(activation));
   }
 }
-
-/** Checked exact aggregate field whose getter result remains raw until its consumer chooses. */

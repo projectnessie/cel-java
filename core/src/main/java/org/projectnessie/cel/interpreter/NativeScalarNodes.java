@@ -17,11 +17,9 @@ package org.projectnessie.cel.interpreter;
 
 import static java.util.Objects.requireNonNull;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
-import static org.projectnessie.cel.common.types.Err.divideByZero;
 import static org.projectnessie.cel.common.types.Err.errIntOverflow;
 import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.maybeNoSuchOverloadErr;
-import static org.projectnessie.cel.common.types.Err.modulusByZero;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.intOf;
@@ -263,34 +261,14 @@ class NativeIntBinary extends EvalBinary implements NativeIntCapability {
         case ADD -> addInt64Checked(leftValue, rightValue);
         case SUBTRACT -> subtractInt64Checked(leftValue, rightValue);
         case MULTIPLY -> multiplyInt64Checked(leftValue, rightValue);
-        case DIVIDE -> {
-          if (rightValue == 0L) {
-            throw signal(divideByZero());
-          }
-          yield divideInt64Checked(leftValue, rightValue);
-        }
-        case MODULO -> {
-          if (rightValue == 0L) {
-            throw signal(modulusByZero());
-          }
-          yield moduloInt64Checked(leftValue, rightValue);
-        }
+        case DIVIDE -> divideInt64Checked(leftValue, rightValue);
+        case MODULO -> moduloInt64Checked(leftValue, rightValue);
       };
-    } catch (OverflowException e) {
-      throw signal(errIntOverflow);
+    } catch (OverflowException | ArithmeticException e) {
+      // Overflow or a zero divisor: the established implementation reports the error, so both
+      // plans produce the same one.
+      return NativeScalarContinuations.intResult(evalPrepared(intOf(leftValue), intOf(rightValue)));
     }
-  }
-}
-
-final class NativeIntAdd extends NativeIntBinary {
-  NativeIntAdd(
-      long id,
-      String function,
-      String overload,
-      Interpretable left,
-      Interpretable right,
-      Overload implementation) {
-    super(id, function, overload, left, right, implementation, NativeArithmetic.ADD);
   }
 }
 
@@ -1084,6 +1062,10 @@ final class NativeScalarComparison extends EvalBinary implements NativeBooleanCa
       return slowComparison(
           leftSlow != null ? leftSlow : doubleOf(leftValue),
           rightSlow != null ? rightSlow : doubleOf(rightValue));
+    }
+    if (Double.isNaN(leftValue) || Double.isNaN(rightValue)) {
+      // IEEE 754: NaN is unordered, so every ordering comparison is false.
+      return false;
     }
     int result = leftValue == rightValue ? 0 : Double.compare(leftValue, rightValue);
     return comparison.test(result);

@@ -19,9 +19,13 @@ import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.interpreter.ValueSignal.signal;
 
 import org.projectnessie.cel.common.ULong;
+import org.projectnessie.cel.common.types.BoolT;
+import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.Err.ErrException;
+import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.StringT;
+import org.projectnessie.cel.common.types.UintT;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 
@@ -36,9 +40,15 @@ final class NativeSupport {
     }
   }
 
+  // Native planning requires a standard scalar adapter, which returns existing CEL values as is, so
+  // values such as comprehension variables need no adapter call.
+
   static long intValue(TypeAdapter adapter, Object value) {
     if (value instanceof Long longValue) {
       return longValue;
+    }
+    if (value instanceof IntT intValue) {
+      return intValue.intValue();
     }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.intResult(val);
@@ -48,6 +58,9 @@ final class NativeSupport {
     if (value instanceof ULong unsigned) {
       return unsigned.longValue();
     }
+    if (value instanceof UintT uintValue) {
+      return uintValue.intValue();
+    }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.uintResult(val);
   }
@@ -55,6 +68,9 @@ final class NativeSupport {
   static boolean booleanValue(TypeAdapter adapter, Object value) {
     if (value instanceof Boolean booleanValue) {
       return booleanValue;
+    }
+    if (value instanceof BoolT boolValue) {
+      return boolValue.booleanValue();
     }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.booleanResult(val);
@@ -64,6 +80,9 @@ final class NativeSupport {
     if (value instanceof Double doubleValue) {
       return doubleValue;
     }
+    if (value instanceof DoubleT doubleValue) {
+      return doubleValue.doubleValue();
+    }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.doubleResult(val);
   }
@@ -72,7 +91,7 @@ final class NativeSupport {
     if (value instanceof String stringValue) {
       return stringValue;
     }
-    Val val = adapt(adapter, value);
+    Val val = value instanceof StringT stringT ? stringT : adapt(adapter, value);
     if (val instanceof StringT) {
       String stringValue = (String) val.value();
       if (stringValue != null) {
@@ -83,7 +102,7 @@ final class NativeSupport {
   }
 
   static void nullValue(TypeAdapter adapter, Object value) {
-    if (value == null) {
+    if (value == null || value == NullT.NullValue) {
       return;
     }
     Val val = adapt(adapter, value);
