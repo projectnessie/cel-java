@@ -44,6 +44,9 @@ import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 import com.google.api.expr.v1alpha1.Type;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -94,6 +97,8 @@ class NativePlanTest {
               Decls.newVar("attrs", Decls.newMapType(Decls.String, Decls.Int)),
               Decls.newVar("other", Decls.newMapType(Decls.String, Decls.Int)),
               Decls.newVar("t", Decls.Timestamp),
+              Decls.newVar("xs", Decls.newListType(Decls.Dyn)),
+              Decls.newVar("names", Decls.newMapType(Decls.Int, Decls.String)),
               Decls.newVar("labels", Decls.newMapType(Decls.String, Decls.String)),
               Decls.newVar("numbers", Decls.newListType(Decls.Int)),
               Decls.newVar("doubles", Decls.newListType(Decls.Double)),
@@ -669,6 +674,111 @@ class NativePlanTest {
         assertThat(env.program(ast, evalOptions(options)).eval(Map.of("attrs", attrs)).getVal())
             .isEqualTo(intOf(42));
       }
+    }
+  }
+
+  @Test
+  void constantIndexesReturnNullElementsAndValues() {
+    Map<Long, String> nullValue = new HashMap<>();
+    nullValue.put(1L, null);
+    Map<String, Object> vars = Map.of("xs", Collections.singletonList(null), "names", nullValue);
+    for (String expression : new String[] {"xs[0] == null", "names[1] == null"}) {
+      Ast ast = compile(expression);
+      for (EvalOption[] options :
+          new EvalOption[][] {
+            {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+          }) {
+        assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+            .describedAs(expression)
+            .isSameAs(True);
+      }
+    }
+  }
+
+  @Test
+  void constantIntKeysAreNotNarrowedAndFindCelValueKeys() {
+    Ast wide = compile("names[4294967297]");
+    Ast one = compile("names[1]");
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      Map<String, Object> javaKeys = Map.of("names", Map.of(1, "one"));
+      assertThat(env.program(wide, evalOptions(options)).eval(javaKeys).getVal())
+          .isInstanceOf(Err.class);
+      assertThat(env.program(one, evalOptions(options)).eval(javaKeys).getVal())
+          .isEqualTo(stringOf("one"));
+      Map<String, Object> celKeys = Map.of("names", Map.of(intOf(1), stringOf("one")));
+      assertThat(env.program(one, evalOptions(options)).eval(celKeys).getVal())
+          .isEqualTo(stringOf("one"));
+    }
+  }
+
+  @Test
+  void constantQualifiersFindCelValueKeysInMixedKeyMaps() {
+    Map<Object, Object> mixed = new LinkedHashMap<>();
+    mixed.put("other", 1L);
+    mixed.put(stringOf("answer"), intOf(41));
+    Map<String, Object> vars = Map.of("attrs", mixed);
+    for (String expression : new String[] {"attrs['answer'] + 1", "attrs.answer + 1"}) {
+      Ast ast = compile(expression);
+      for (EvalOption[] options :
+          new EvalOption[][] {
+            {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+          }) {
+        assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+            .describedAs(expression)
+            .isEqualTo(intOf(42));
+      }
+    }
+  }
+
+  @Test
+  void indexAndConditionalMapLookupsHonorCustomMapAdapters() {
+    // The adapter replaces the whole host map, so its entries must not be read before adapting.
+    TypeAdapter customAdapter =
+        value ->
+            value instanceof Map<?, ?> map && map.containsKey("answer")
+                ? DefaultTypeAdapter.Instance.nativeToValue(Map.of("answer", 41L))
+                : DefaultTypeAdapter.Instance.nativeToValue(value);
+    Env adapterEnv =
+        newEnv(
+            customTypeAdapter(customAdapter),
+            declarations(
+                Decls.newVar("b", Decls.Bool),
+                Decls.newVar("attrs", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newVar("other", Decls.newMapType(Decls.String, Decls.Int))));
+    Map<String, Object> vars =
+        Map.of("b", true, "attrs", Map.of("answer", 1L), "other", Map.of("answer", 2L));
+    for (String expression :
+        new String[] {
+          "attrs['answer']", "(b ? attrs : other).answer", "(b ? attrs : other)['answer']"
+        }) {
+      Ast ast = compile(adapterEnv, expression);
+      // The established optimized plan reads host maps through attributes, as before.
+      for (EvalOption[] options : new EvalOption[][] {{}, {OptOptimize}, {OptDisableNativeEval}}) {
+        assertThat(adapterEnv.program(ast, evalOptions(options)).eval(vars).getVal())
+            .describedAs(expression)
+            .isEqualTo(intOf(41));
+      }
+    }
+  }
+
+  @Test
+  void partialEvaluationUnknownsBypassCustomAdapters() {
+    TypeAdapter numbersOnly =
+        value ->
+            value instanceof Number
+                ? DefaultTypeAdapter.Instance.nativeToValue(value)
+                : newErr("unsupported: %s", value);
+    Env adapterEnv =
+        newEnv(customTypeAdapter(numbersOnly), declarations(Decls.newVar("x", Decls.Int)));
+    Ast ast = compile(adapterEnv, "x + 1");
+    Object vars = partialVars(Map.of("x", 41L), attributePattern("x"));
+    for (EvalOption[] options :
+        new EvalOption[][] {{OptPartialEval}, {OptPartialEval, OptDisableNativeEval}}) {
+      assertThat(adapterEnv.program(ast, evalOptions(options)).eval(vars).getVal())
+          .isInstanceOf(UnknownT.class);
     }
   }
 

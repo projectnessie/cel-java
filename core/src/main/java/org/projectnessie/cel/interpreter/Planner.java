@@ -915,11 +915,13 @@ final class Planner implements InterpretablePlanner {
 
   /**
    * Like a field selection, a conditional branch of a checked map variable reads the variable as an
-   * attribute, so qualifiers look up the host map directly instead of adapting all of it.
+   * attribute, so qualifiers look up the host map directly instead of adapting all of it. A custom
+   * adapter may adapt the whole map differently, so the host map is used only with a standard one.
    */
   private Interpretable hostMapOperand(Expr operandExpr, Interpretable planned) {
     Type type = typeMap.get(operandExpr.getId());
     return planned.getClass() == EvalIdent.class
+            && adapter instanceof StandardScalarTypeAdapter
             && isCheckedVariable(operandExpr)
             && type != null
             && type.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE
@@ -965,7 +967,9 @@ final class Planner implements InterpretablePlanner {
     // Like a field selection, an index into a checked variable reads the variable as an attribute,
     // so the qualifier uses the host value directly instead of adapting all of it first.
     Interpretable op =
-        args[0] instanceof EvalIdent && isCheckedVariable(operandExpr)
+        args[0] instanceof EvalIdent
+                && isCheckedVariable(operandExpr)
+                && adapter instanceof StandardScalarTypeAdapter
             ? planSelectOperand(operandExpr)
             : asEstablished(args[0]);
     Interpretable ind = args[1];

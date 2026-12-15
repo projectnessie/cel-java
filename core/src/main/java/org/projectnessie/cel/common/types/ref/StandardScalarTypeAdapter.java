@@ -23,8 +23,11 @@ package org.projectnessie.cel.common.types.ref;
  * primitive overloads must agree with {@link #nativeToValue(Object)}, and these conversions must
  * not depend on mutable evaluation context.
  *
- * <p>This semantic marker permits evaluators to carry the corresponding Java scalars internally
- * before adapting the final result. Implementations should only declare it when those guarantees
- * apply to every instance.
+ * <p>Implementations also adapt Java maps and lists as {@link TypeAdapterSupport} does, so that an
+ * entry looked up in the host value and then adapted equals the entry of the adapted aggregate.
+ *
+ * <p>This semantic marker permits evaluators to carry the corresponding Java scalars internally,
+ * and to look up entries of host aggregates, before adapting the final result. Implementations
+ * should only declare it when those guarantees apply to every instance.
  */
 public interface StandardScalarTypeAdapter extends TypeAdapter {}

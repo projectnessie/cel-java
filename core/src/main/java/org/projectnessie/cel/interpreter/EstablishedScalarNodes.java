@@ -94,6 +94,10 @@ class EvalIdent extends AbstractEval implements Coster {
   @Override
   public Val eval(Activation ctx) {
     Object value = resolveRaw(ctx);
+    if (value instanceof Val val && isUnknownOrError(val)) {
+      // Generated unknowns and errors are already CEL values that a custom adapter need not accept.
+      return val;
+    }
     try {
       return adapter.nativeToValue(value);
     } catch (Exception failure) {

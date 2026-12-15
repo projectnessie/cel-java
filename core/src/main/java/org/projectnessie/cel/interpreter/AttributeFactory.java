@@ -494,10 +494,8 @@ record AbsoluteAttribute(
       if (op2 instanceof Err) {
         return op2;
       }
-      if (op2 == null) {
-        break;
-      }
-      op = op2;
+      // Host lists and maps can hold Java null, which is a CEL null value.
+      op = op2 != null ? op2 : NullValue;
     }
     return op;
   }
@@ -948,12 +946,14 @@ final class DoubleQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     double i = value;
     if (obj instanceof Map m) {
+      // Only an integral value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
       obj = m.get(i);
-      if (obj == null) {
+      if (obj == null && intKey) {
         obj = m.get((int) i);
       }
       if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
+        if (m.containsKey(i) || (intKey && m.containsKey((int) i))) {
           return null;
         }
         obj = CelKeyedMaps.get(m, celValue);
@@ -1048,15 +1048,20 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     long i = value;
     if (obj instanceof Map m) {
+      // Only a value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
       obj = m.get(i);
-      if (obj == null) {
+      if (obj == null && intKey) {
         obj = m.get((int) i);
       }
       if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
+        if (m.containsKey(i) || (intKey && m.containsKey((int) i))) {
           return null;
         }
-        throw noSuchKeyException(i);
+        obj = CelKeyedMaps.get(m, celValue);
+        if (obj == CelKeyedMaps.ABSENT) {
+          throw noSuchKeyException(i);
+        }
       }
       return obj;
     }
@@ -1293,17 +1298,19 @@ final class CelKeyedMaps {
   private CelKeyedMaps() {}
 
   /**
-   * Looks up a key in a host map built with CEL value keys, for example {@code
-   * Map.of(stringOf("a"), intOf(1))}, after the Java key missed. Maps keyed by Java values cannot
-   * contain such a key, so a miss there needs no second lookup.
+   * Looks up a key in a host map with CEL value keys, for example {@code Map.of(stringOf("a"),
+   * intOf(1))}, after the Java key missed. A map can mix Java and CEL value keys, so this does not
+   * infer the key representation from other entries.
    */
   @SuppressWarnings("rawtypes")
   static Object get(Map m, Val key) {
-    if (m.isEmpty() || !(m.keySet().iterator().next() instanceof Val)) {
+    try {
+      Object value = m.get(key);
+      return value != null || m.containsKey(key) ? value : ABSENT;
+    } catch (ClassCastException | NullPointerException e) {
+      // A sorted or otherwise restricted map rejects keys it cannot contain.
       return ABSENT;
     }
-    Object value = m.get(key);
-    return value != null || m.containsKey(key) ? value : ABSENT;
   }
 }
 
