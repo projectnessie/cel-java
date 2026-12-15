@@ -123,7 +123,40 @@ public final class TypeAdapterSupport {
         });
   }
 
+  /**
+   * Converts a supported standard Java value to CEL, if this helper recognizes its runtime type.
+   *
+   * <p>Java {@code null} is recognized as CEL null. Collections and maps may retain their backing
+   * Java objects through the returned CEL aggregate; callers must not mutate such inputs while an
+   * evaluation is using them.
+   *
+   * <p>A Java array type without a standard conversion, such as {@code boolean[]}, is not
+   * recognized, so a custom adapter can convert it. Use {@link #standardNativeToValue(TypeAdapter,
+   * Object)} to reject such arrays with a CEL error instead.
+   *
+   * @param a adapter used recursively for aggregate elements
+   * @param value Java value to inspect
+   * @return the converted CEL value, or Java {@code null} when this helper does not recognize the
+   *     runtime type
+   */
   public static Val maybeNativeToValue(TypeAdapter a, Object value) {
+    Val converted = standardNativeToValue(a, value);
+    // Supported arrays become lists, so an error for an array means it has no standard conversion.
+    return converted instanceof Err && value.getClass().isArray() ? null : converted;
+  }
+
+  /**
+   * Converts a supported standard Java value to CEL like {@link #maybeNativeToValue(TypeAdapter,
+   * Object)}, but returns a CEL error for a Java array type without a standard conversion.
+   *
+   * @param a adapter used recursively for aggregate elements
+   * @param value Java value to inspect
+   * @return the converted CEL value, a CEL error for an unsupported Java array type, or Java {@code
+   *     null} when this helper does not recognize the runtime type
+   */
+  public static Val standardNativeToValue(TypeAdapter a, Object value) {
+    // The conversion is inline here, not in a shared helper: evaluation calls this for every
+    // variable, and one more call level can keep the JIT from eliminating the result allocation.
     if (value == null) {
       return NullT.NullValue;
     }
@@ -135,6 +168,9 @@ public final class TypeAdapterSupport {
 
     if (value instanceof Object[]) {
       return newGenericArrayList(a, (Object[]) value);
+    }
+    if (value.getClass().isArray()) {
+      return newErr("unsupported Java array type '%s'", value.getClass().getTypeName());
     }
     if (value instanceof List) {
       return newGenericList(a, (List<?>) value);
