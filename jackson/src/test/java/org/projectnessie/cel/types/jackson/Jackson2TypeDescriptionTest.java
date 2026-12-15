@@ -40,9 +40,12 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
@@ -55,6 +58,7 @@ import org.projectnessie.cel.common.types.pb.Checked;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.types.jackson.types.AnEnum;
+import org.projectnessie.cel.types.jackson.types.ArrayObject;
 import org.projectnessie.cel.types.jackson.types.CollectionsObject;
 import org.projectnessie.cel.types.jackson.types.CustomSerializedEnum;
 import org.projectnessie.cel.types.jackson.types.EnumWithConstantBody;
@@ -82,6 +86,44 @@ class Jackson2TypeDescriptionTest {
   }
 
   record AccessorRecord(@JsonProperty("record_name") String name) {}
+
+  static final class UntypedObject {
+    public Object any;
+    public Val value;
+    public List<Object> items;
+    public Collection<Val> values;
+    public Map<String, Object> entries;
+    public Optional<Object> maybe;
+    public Object[] array;
+  }
+
+  static final class InvalidMapKeyObject {
+    public Map<Double, String> invalidMap;
+    public Map<Float, Double> floatDoubleMap;
+    public Map<UUID, String> uuidMap;
+    public List<Map<Object, String>> nestedObjectKeyMaps;
+    public Map<String, String> validMap;
+  }
+
+  static final class UnsupportedBooleanArray {
+    public boolean[] values;
+    public String name;
+  }
+
+  static final class UnsupportedShortArray {
+    public short[] values;
+    public String name;
+  }
+
+  static final class UnsupportedCharArray {
+    public char[] values;
+    public String name;
+  }
+
+  static final class UnsupportedFloatArray {
+    public float[] values;
+    public String name;
+  }
 
   @Test
   void basics() {
@@ -171,6 +213,91 @@ class Jackson2TypeDescriptionTest {
   }
 
   @Test
+  void untypedValuesAreDynamic() {
+    JacksonRegistry reg = (JacksonRegistry) newRegistry();
+    reg.register(UntypedObject.class);
+
+    String typeName = UntypedObject.class.getName();
+    assertThat(reg.findFieldType(typeName, "any").type).isEqualTo(Checked.checkedDyn);
+    assertThat(reg.findFieldType(typeName, "value").type).isEqualTo(Checked.checkedDyn);
+    assertThat(reg.findFieldType(typeName, "items").type).isEqualTo(Checked.checkedListDyn);
+    assertThat(reg.findFieldType(typeName, "values").type).isEqualTo(Checked.checkedListDyn);
+    assertThat(reg.findFieldType(typeName, "entries").type)
+        .isEqualTo(Decls.newMapType(Checked.checkedString, Checked.checkedDyn));
+    assertThat(reg.findFieldType(typeName, "maybe").type).isEqualTo(Checked.checkedDyn);
+    assertThat(reg.findFieldType(typeName, "array").type).isEqualTo(Checked.checkedListDyn);
+    assertThat(reg.findType(Object.class.getName())).isNull();
+  }
+
+  @Test
+  void omitsPropertiesWithUnsupportedMapKeyTypes() {
+    JacksonRegistry reg = (JacksonRegistry) newRegistry();
+    reg.register(InvalidMapKeyObject.class);
+
+    String typeName = InvalidMapKeyObject.class.getName();
+    assertThat(reg.findFieldType(typeName, "invalidMap")).isNull();
+    assertThat(reg.findFieldType(typeName, "floatDoubleMap")).isNull();
+    assertThat(reg.findFieldType(typeName, "uuidMap")).isNull();
+    assertThat(reg.findFieldType(typeName, "nestedObjectKeyMaps")).isNull();
+    assertThat(reg.findFieldType(typeName, "validMap").type)
+        .isEqualTo(Decls.newMapType(Checked.checkedString, Checked.checkedString));
+    // An unsupported key type is not discovered as an object type.
+    assertThat(reg.findType(UUID.class.getName())).isNull();
+  }
+
+  @Test
+  void arrayFieldTypesMatchRuntimeAdaptation() {
+    JacksonRegistry reg = (JacksonRegistry) newRegistry();
+    reg.register(ArrayObject.class);
+
+    checkArrayFieldType(reg, "bytes", Checked.checkedBytes);
+    checkArrayFieldType(reg, "ints", Decls.newListType(Checked.checkedInt));
+    checkArrayFieldType(reg, "longs", Decls.newListType(Checked.checkedInt));
+    checkArrayFieldType(reg, "doubles", Decls.newListType(Checked.checkedDouble));
+    checkArrayFieldType(reg, "strings", Decls.newListType(Checked.checkedString));
+    checkArrayFieldType(reg, "boxedInts", Decls.newListType(Checked.checkedInt));
+    checkArrayFieldType(reg, "uints", Decls.newListType(Checked.checkedUint));
+    checkArrayFieldType(reg, "enums", Decls.newListType(Checked.checkedInt));
+    checkArrayFieldType(
+        reg,
+        "objects",
+        Decls.newListType(
+            com.google.api.expr.v1alpha1.Type.newBuilder()
+                .setMessageType(InnerType.class.getName())
+                .build()));
+    checkArrayFieldType(reg, "dynamic", Checked.checkedListDyn);
+    checkArrayFieldType(reg, "values", Checked.checkedListDyn);
+    checkArrayFieldType(
+        reg, "nestedInts", Decls.newListType(Decls.newListType(Checked.checkedInt)));
+    checkArrayFieldType(reg, "nestedBytes", Decls.newListType(Checked.checkedBytes));
+  }
+
+  @Test
+  void omitsUnsupportedPrimitiveArrayProperties() {
+    for (Class<?> type :
+        List.of(
+            UnsupportedBooleanArray.class,
+            UnsupportedShortArray.class,
+            UnsupportedCharArray.class,
+            UnsupportedFloatArray.class)) {
+      JacksonRegistry reg = (JacksonRegistry) newRegistry();
+      reg.register(type);
+      assertThat(reg.findType(type.getName())).isNotNull();
+      assertThat(reg.findFieldType(type.getName(), "values")).isNull();
+      assertThat(reg.findFieldType(type.getName(), "name").type).isEqualTo(Checked.checkedString);
+    }
+  }
+
+  private static void checkArrayFieldType(
+      JacksonRegistry reg, String property, com.google.api.expr.v1alpha1.Type expectedType) {
+    JacksonFieldType fieldType =
+        (JacksonFieldType) reg.findFieldType(ArrayObject.class.getName(), property);
+    assertThat(fieldType).isNotNull();
+    assertThat(fieldType.propertyWriter().getType().isArrayType()).isTrue();
+    assertThat(fieldType.type).isEqualTo(expectedType);
+  }
+
+  @Test
   void enumConstantSpecificClassBodyUsesDeclaringClassName() {
     JacksonRegistry reg = (JacksonRegistry) newRegistry();
     reg.enumDescription(EnumWithConstantBody.class);
@@ -245,14 +372,6 @@ class Jackson2TypeDescriptionTest {
         Checked.checkedString,
         ByteString.class,
         Checked.checkedBytes);
-    checkMapType(
-        reg,
-        "floatDoubleMap",
-        Float.class,
-        Checked.checkedDouble,
-        Double.class,
-        Checked.checkedDouble);
-
     // verify the list-type-fields
 
     checkListType(reg, "stringList", String.class, Checked.checkedString);
@@ -396,8 +515,6 @@ class Jackson2TypeDescriptionTest {
     collectionsObject.stringJavaDurationMap = singletonMap("a", java.time.Duration.ofSeconds(1));
     collectionsObject.stringBytesMap =
         singletonMap("a", ByteString.copyFrom(new byte[] {(byte) 1}));
-    collectionsObject.floatDoubleMap = singletonMap(1f, 2d);
-
     // populate (primitive) list types
 
     collectionsObject.stringList = asList("a", "b", "c");
