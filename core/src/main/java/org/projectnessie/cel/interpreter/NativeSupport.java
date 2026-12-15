@@ -50,6 +50,10 @@ final class NativeSupport {
     if (value instanceof IntT intValue) {
       return intValue.intValue();
     }
+    // Narrower Java integers, as from JSON parsers or int literals, convert exactly to an int.
+    if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+      return ((Number) value).longValue();
+    }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.intResult(val);
   }
@@ -82,6 +86,9 @@ final class NativeSupport {
     }
     if (value instanceof DoubleT doubleValue) {
       return doubleValue.doubleValue();
+    }
+    if (value instanceof Float floatValue) {
+      return floatValue.doubleValue();
     }
     Val val = adapt(adapter, value);
     return NativeScalarContinuations.doubleResult(val);

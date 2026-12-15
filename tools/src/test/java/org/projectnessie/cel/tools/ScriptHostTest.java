@@ -21,6 +21,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 
+import com.google.api.expr.v1alpha1.Constant;
+import com.google.api.expr.v1alpha1.Decl;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
@@ -207,6 +209,18 @@ class ScriptHostTest {
         .isInstanceOf(ScriptCreateException.class)
         .hasMessageContaining("Found string \",\"")
         .hasMessageContaining("Was expecting: IDENTIFIER");
+  }
+
+  @Test
+  void skippedConversionErrorsOfDeclaredConstantsDoNotFailBuild() throws Exception {
+    Decl bad =
+        Decls.newConst("bad", Decls.String, Constant.newBuilder().setStringValue("oops").build());
+    for (ScriptHost scriptHost :
+        List.of(
+            ScriptHost.newBuilder().build(), ScriptHost.newBuilder().disableOptimize().build())) {
+      Script script = scriptHost.buildScript("true || int(bad) == 0").withDeclarations(bad).build();
+      assertThat(script.execute(Boolean.class, Map.of())).isTrue();
+    }
   }
 
   @Test

@@ -22,6 +22,7 @@ import com.google.api.expr.v1alpha1.Type;
 import java.util.HashMap;
 import java.util.Map;
 import org.projectnessie.cel.common.containers.Container;
+import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeProvider;
 
@@ -106,7 +107,11 @@ final class ExprInterpreter implements Interpreter {
   }
 
   private PlanningPolicy effectiveCheckedPolicy(InterpretableDecorator[] decorators) {
-    if (!planningPolicy.nativeSpecializationPermitted()) {
+    // Native planning requires a standard adapter. With another adapter the plan, including the
+    // optimizer decorator, is the established one, so host values resolve as without native
+    // planning.
+    if (!planningPolicy.nativeSpecializationPermitted()
+        || !(adapter instanceof StandardScalarTypeAdapter)) {
       return PlanningPolicy.ESTABLISHED_ONLY;
     }
     if (decorators.length == 0) {

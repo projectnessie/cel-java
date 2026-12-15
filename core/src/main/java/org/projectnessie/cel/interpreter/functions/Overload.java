@@ -248,7 +248,10 @@ public final class Overload {
     return StandardOverloadsHolder.OVERLOADS.clone();
   }
 
-  /** IEEE 754: NaN is unordered, so every ordering comparison with it is false. */
+  /**
+   * IEEE 754: NaN is unordered, so every ordering comparison with it is false. Only checked after a
+   * successful comparison, so operands without a comparison overload still produce an error.
+   */
   private static boolean unordered(Val lhs, Val rhs) {
     return (lhs instanceof DoubleT left && Double.isNaN(left.doubleValue()))
         || (rhs instanceof DoubleT right && Double.isNaN(right.doubleValue()));
@@ -281,12 +284,9 @@ public final class Overload {
           Operator.Less,
           Trait.ComparerType,
           (lhs, rhs) -> {
-            if (unordered(lhs, rhs)) {
-              return False;
-            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntNegOne) {
-              return True;
+              return unordered(lhs, rhs) ? False : True;
             }
             if (cmp == IntOne || cmp == IntZero) {
               return False;
@@ -299,12 +299,9 @@ public final class Overload {
           Operator.LessEquals,
           Trait.ComparerType,
           (lhs, rhs) -> {
-            if (unordered(lhs, rhs)) {
-              return False;
-            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntNegOne || cmp == IntZero) {
-              return True;
+              return unordered(lhs, rhs) ? False : True;
             }
             if (cmp == IntOne) {
               return False;
@@ -317,12 +314,9 @@ public final class Overload {
           Operator.Greater,
           Trait.ComparerType,
           (lhs, rhs) -> {
-            if (unordered(lhs, rhs)) {
-              return False;
-            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntOne) {
-              return True;
+              return unordered(lhs, rhs) ? False : True;
             }
             if (cmp == IntNegOne || cmp == IntZero) {
               return False;
@@ -335,12 +329,9 @@ public final class Overload {
           Operator.GreaterEquals,
           Trait.ComparerType,
           (lhs, rhs) -> {
-            if (unordered(lhs, rhs)) {
-              return False;
-            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntOne || cmp == IntZero) {
-              return True;
+              return unordered(lhs, rhs) ? False : True;
             }
             if (cmp == IntNegOne) {
               return False;

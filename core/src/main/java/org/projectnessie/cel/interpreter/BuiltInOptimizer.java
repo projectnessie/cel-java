@@ -16,6 +16,7 @@
 package org.projectnessie.cel.interpreter;
 
 import static org.projectnessie.cel.common.types.BoolT.True;
+import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.throwErrorAsIllegalStateException;
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.interpreter.Activation.emptyActivation;
@@ -52,6 +53,16 @@ final class BuiltInOptimizer implements InterpretableDecorator {
    */
   @Override
   public Interpretable decorate(Interpretable interpretable) {
+    return decorate(interpretable, true);
+  }
+
+  /**
+   * Like {@link #decorate(Interpretable)}. A failed conversion of a literal is reported while
+   * planning; with {@code literalArgument} false, for example for a declared constant, the
+   * conversion is not folded, so its error is an evaluation result that {@code ||}, {@code &&} and
+   * {@code ?:} can skip.
+   */
+  Interpretable decorate(Interpretable interpretable, boolean literalArgument) {
     if (interpretable instanceof EvalList list) {
       return maybeBuildListLiteral(interpretable, list);
     }
@@ -69,15 +80,15 @@ final class BuiltInOptimizer implements InterpretableDecorator {
         return interpretable;
       }
       if (Overloads.isTypeConversionFunction(call.function())) {
-        return maybeOptimizeConstUnary(interpretable, call);
+        return maybeOptimizeConstUnary(interpretable, call, literalArgument);
       }
     }
     return interpretable;
   }
 
   static Interpretable maybeOptimizeConstUnary(
-      Interpretable interpretable, InterpretableCall call) {
-    EvalConst folded = foldConstantUnary(call);
+      Interpretable interpretable, InterpretableCall call, boolean literalArgument) {
+    EvalConst folded = foldConstantUnary(call, literalArgument);
     return folded != null ? folded : interpretable;
   }
 
@@ -91,12 +102,19 @@ final class BuiltInOptimizer implements InterpretableDecorator {
     return folded != null ? folded : interpretable;
   }
 
-  static EvalConst foldConstantUnary(InterpretableCall call) {
+  /**
+   * Folds a conversion of a constant. A failed conversion of a literal throws; otherwise it is not
+   * folded and returns {@code null}.
+   */
+  static EvalConst foldConstantUnary(InterpretableCall call, boolean literalArgument) {
     Interpretable[] args = call.args();
     if (args.length != 1 || !(args[0] instanceof InterpretableConst)) {
       return null;
     }
     Val val = call.eval(emptyActivation());
+    if (isError(val) && !literalArgument) {
+      return null;
+    }
     throwErrorAsIllegalStateException(val);
     return new EvalConst(call.id(), val);
   }

@@ -111,7 +111,7 @@ public interface InterpretableDecorator {
 
   /** Folds a unary call with a constant argument when supported. */
   static Interpretable maybeOptimizeConstUnary(Interpretable i, InterpretableCall call) {
-    return BuiltInOptimizer.maybeOptimizeConstUnary(i, call);
+    return BuiltInOptimizer.maybeOptimizeConstUnary(i, call, true);
   }
 
   /** Folds a list literal whose elements are constant. */

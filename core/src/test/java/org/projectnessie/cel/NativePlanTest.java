@@ -17,8 +17,10 @@ package org.projectnessie.cel;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.projectnessie.cel.CEL.attributePattern;
 import static org.projectnessie.cel.CEL.partialVars;
 import static org.projectnessie.cel.Env.newCustomEnv;
@@ -42,9 +44,11 @@ import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 
+import com.google.api.expr.v1alpha1.Constant;
 import com.google.api.expr.v1alpha1.Type;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -62,6 +66,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env.AstIssuesTuple;
@@ -420,11 +425,14 @@ class NativePlanTest {
             declarations(Decls.newVar("attrs", Decls.newMapType(Decls.String, Decls.Int))));
     Ast ast = compile(adapterEnv, expression);
     Object input = Map.of("attrs", Map.of("answer", 1L));
-    for (ProgramOption[] options : new ProgramOption[][] {{}, {evalOptions(OptOptimize)}}) {
-      Prog program = (Prog) adapterEnv.program(ast, options);
+    for (EvalOption[] options : new EvalOption[][] {{}, {OptOptimize}}) {
+      Prog program = (Prog) adapterEnv.program(ast, evalOptions(options));
       assertCurrentPlan(program);
-      Val expected =
-          adapterEnv.program(ast, evalOptions(OptDisableNativeEval)).eval(input).getVal();
+      // The established plan with the same options is the reference: optimized plans already
+      // resolved host values differently from unoptimized ones.
+      EvalOption[] established = Arrays.copyOf(options, options.length + 1);
+      established[options.length] = OptDisableNativeEval;
+      Val expected = adapterEnv.program(ast, evalOptions(established)).eval(input).getVal();
       assertEquivalent(program.eval(input).getVal(), expected);
     }
   }
@@ -718,6 +726,29 @@ class NativePlanTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
+        "dyn('text') < double('NaN')",
+        "dyn('text') >= d",
+        "!(dyn('text') < d)",
+        "dyn('text') > d || false"
+      })
+  void orderingComparisonsWithNaNAndWithoutOverloadAreErrors(String expression) {
+    Ast ast = compile(expression);
+    Map<String, Object> vars = Map.of("d", Double.NaN);
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+          .describedAs(expression)
+          .isInstanceOf(Err.class)
+          .asString()
+          .contains("no such overload");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
         "[1, 2]",
         "{'a': 1}",
         "[int('1'), 2]",
@@ -810,6 +841,102 @@ class NativePlanTest {
   }
 
   @Test
+  void failedConversionsOfDeclaredConstantsAreEvaluationErrors() {
+    Env constEnv =
+        newEnv(
+            declarations(
+                Decls.newConst(
+                    "bad", Decls.String, Constant.newBuilder().setStringValue("oops").build())));
+    Ast skipped = compile(constEnv, "true || int(bad) == 0");
+    Ast failing = compile(constEnv, "int(bad) == 0");
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(constEnv.program(skipped, evalOptions(options)).eval(Map.of()).getVal())
+          .isSameAs(True);
+      assertThat(constEnv.program(failing, evalOptions(options)).eval(Map.of()).getVal())
+          .isInstanceOf(Err.class);
+    }
+    // A failed conversion of a literal is still reported while planning.
+    for (String expression :
+        new String[] {"true || int('oops') == 0", "true || int(double('1e400')) == 0"}) {
+      Ast literal = compile(constEnv, expression);
+      for (EvalOption[] options :
+          new EvalOption[][] {{OptOptimize}, {OptOptimize, OptDisableNativeEval}}) {
+        assertThatThrownBy(() -> constEnv.program(literal, evalOptions(options)))
+            .describedAs(expression)
+            .isInstanceOf(IllegalStateException.class);
+      }
+    }
+  }
+
+  static Stream<Arguments> hostIndexesMatchAdaptedLookups() {
+    return Stream.of(
+        // CEL compares numeric keys across types, and the adapter widens narrow host keys.
+        arguments("dm[1]", Map.of("dm", Map.of(1.0d, "a")), stringOf("a")),
+        arguments("dm[1.0]", Map.of("dm", Map.of(1L, "a")), stringOf("a")),
+        arguments("dm[1u]", Map.of("dm", Map.of(1L, "a")), stringOf("a")),
+        arguments("im[1]", Map.of("im", Map.of((short) 1, "a")), stringOf("a")),
+        arguments("im[k]", Map.of("im", Map.of(1L, "a"), "k", 1.0d), stringOf("a")),
+        arguments("l[dyn(1u)]", Map.of("l", new int[] {7, 8}), intOf(8)),
+        // A non-integral, NaN or out-of-range index is an error, as for the adapted list.
+        arguments("l[dyn(1.5)]", Map.of("l", List.of(10, 20, 30)), null),
+        arguments("l[k]", Map.of("l", new int[] {10, 20, 30}, "k", 1.5d), null),
+        arguments("l[k]", Map.of("l", List.of(10, 20, 30), "k", Double.NaN), null),
+        arguments("l[dyn(4294967296u)]", Map.of("l", new int[] {7, 8}), null));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void hostIndexesMatchAdaptedLookups(String expression, Map<String, Object> vars, Val expected) {
+    Env indexEnv =
+        newEnv(
+            declarations(
+                Decls.newVar("dm", Decls.newMapType(Decls.Dyn, Decls.String)),
+                Decls.newVar("im", Decls.newMapType(Decls.Int, Decls.String)),
+                Decls.newVar("l", Decls.newListType(Decls.Int)),
+                Decls.newVar("k", Decls.Dyn)));
+    Ast ast = compile(indexEnv, expression);
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      Val actual = indexEnv.program(ast, evalOptions(options)).eval(vars).getVal();
+      if (expected == null) {
+        assertThat(actual).describedAs(expression).isInstanceOf(Err.class);
+      } else {
+        assertThat(actual).describedAs(expression).isEqualTo(expected);
+      }
+    }
+  }
+
+  @Test
+  void narrowJavaNumbersMatchEstablishedEvaluation() {
+    assertExpression(
+        "x + y > 0 && d * e > 1.0", Map.of("x", 1, "y", (short) 2, "d", 1.5f, "e", 2.0d));
+    assertExpression("x - y", Map.of("x", (byte) 1, "y", Integer.MIN_VALUE));
+  }
+
+  @Test
+  void constantIntKeysFindEntriesInSortedMaps() {
+    // A TreeMap rejects a key of another type, so probing it with a Long must not end the lookup.
+    Map<String, Object> vars = Map.of("names", new TreeMap<>(Map.of(1, "one")));
+    Ast one = compile("names[1]");
+    Ast absent = compile("names[2]");
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(one, evalOptions(options)).eval(vars).getVal())
+          .isEqualTo(stringOf("one"));
+      assertThat(env.program(absent, evalOptions(options)).eval(vars).getVal())
+          .asString()
+          .contains("no such key");
+    }
+  }
+
+  @Test
   void constantQualifiersFindCelValueKeysInMixedKeyMaps() {
     Map<Object, Object> mixed = new LinkedHashMap<>();
     mixed.put("other", 1L);
@@ -850,12 +977,20 @@ class NativePlanTest {
           "attrs['answer']", "(b ? attrs : other).answer", "(b ? attrs : other)['answer']"
         }) {
       Ast ast = compile(adapterEnv, expression);
-      // The established optimized plan reads host maps through attributes, as before.
-      for (EvalOption[] options : new EvalOption[][] {{}, {OptOptimize}, {OptDisableNativeEval}}) {
+      for (EvalOption[] options : new EvalOption[][] {{}, {OptDisableNativeEval}}) {
         assertThat(adapterEnv.program(ast, evalOptions(options)).eval(vars).getVal())
             .describedAs(expression)
             .isEqualTo(intOf(41));
       }
+      // The established optimized plan reads host maps through attributes, as before, and native
+      // planning must not change that for an adapter it does not plan natively with.
+      assertThat(adapterEnv.program(ast, evalOptions(OptOptimize)).eval(vars).getVal())
+          .describedAs(expression)
+          .isEqualTo(
+              adapterEnv
+                  .program(ast, evalOptions(OptOptimize, OptDisableNativeEval))
+                  .eval(vars)
+                  .getVal());
     }
   }
 
