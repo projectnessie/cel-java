@@ -82,6 +82,11 @@ final class ExactJacksonRegistry
         target -> canonicalAggregate(fieldType.getFrom.getFrom(target)));
   }
 
+  @Override
+  public boolean isExactAggregateField(String messageType, String fieldName, Type checkedType) {
+    return delegate.isExactAggregateField(messageType, fieldName);
+  }
+
   private static Object canonicalAggregate(Object value) {
     return value instanceof Optional<?> optional ? optional.orElse(null) : value;
   }

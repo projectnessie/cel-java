@@ -45,7 +45,7 @@ import static org.projectnessie.cel.common.types.pb.PbObjectT.newObject;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.typeNameFromMessage;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unpackAny;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unwrap;
-import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.maybeNativeToValue;
+import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.standardNativeToValue;
 
 import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.Any;
@@ -758,7 +758,7 @@ public class ProtoTypeRegistry
           return nativeToValue(further);
         }
 
-        Val val = maybeNativeToValue(this, unwrapped);
+        Val val = standardNativeToValue(this, unwrapped);
         if (val != null) {
           return val;
         }
