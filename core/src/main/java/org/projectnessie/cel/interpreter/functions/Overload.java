@@ -32,6 +32,7 @@ import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.UintT.UintType;
 
 import org.projectnessie.cel.common.operators.Operator;
+import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.IterableT;
 import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.Overloads;
@@ -235,8 +236,29 @@ public final class Overload {
     return sb.toString();
   }
 
-  /** StandardOverloads returns the definitions of the built-in overloads. */
+  /**
+   * Returns the built-in runtime overload definitions.
+   *
+   * <p>The returned array is a new shallow copy. The overload definitions and their operation
+   * objects are shared and immutable.
+   *
+   * @return a copy of the standard overload array
+   */
   public static Overload[] standardOverloads() {
+    return StandardOverloadsHolder.OVERLOADS.clone();
+  }
+
+  /** IEEE 754: NaN is unordered, so every ordering comparison with it is false. */
+  private static boolean unordered(Val lhs, Val rhs) {
+    return (lhs instanceof DoubleT left && Double.isNaN(left.doubleValue()))
+        || (rhs instanceof DoubleT right && Double.isNaN(right.doubleValue()));
+  }
+
+  private static final class StandardOverloadsHolder {
+    private static final Overload[] OVERLOADS = createStandardOverloads();
+  }
+
+  private static Overload[] createStandardOverloads() {
     return new Overload[] {
       // Logical not (!a)
       unary(
@@ -259,6 +281,9 @@ public final class Overload {
           Operator.Less,
           Trait.ComparerType,
           (lhs, rhs) -> {
+            if (unordered(lhs, rhs)) {
+              return False;
+            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntNegOne) {
               return True;
@@ -274,6 +299,9 @@ public final class Overload {
           Operator.LessEquals,
           Trait.ComparerType,
           (lhs, rhs) -> {
+            if (unordered(lhs, rhs)) {
+              return False;
+            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntNegOne || cmp == IntZero) {
               return True;
@@ -289,6 +317,9 @@ public final class Overload {
           Operator.Greater,
           Trait.ComparerType,
           (lhs, rhs) -> {
+            if (unordered(lhs, rhs)) {
+              return False;
+            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntOne) {
               return True;
@@ -304,6 +335,9 @@ public final class Overload {
           Operator.GreaterEquals,
           Trait.ComparerType,
           (lhs, rhs) -> {
+            if (unordered(lhs, rhs)) {
+              return False;
+            }
             Val cmp = ((Comparer) lhs).compare(rhs);
             if (cmp == IntOne || cmp == IntZero) {
               return True;
@@ -314,7 +348,7 @@ public final class Overload {
             return cmp;
           }),
 
-      // TODO: Verify overflow, NaN, underflow cases for numeric values.
+      // TODO: Verify overflow and underflow cases for numeric values.
 
       // Add operator
       binary(Operator.Add, Trait.AdderType, (lhs, rhs) -> ((Adder) lhs).add(rhs)),
