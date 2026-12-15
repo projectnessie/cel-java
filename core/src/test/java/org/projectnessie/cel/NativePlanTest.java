@@ -42,6 +42,7 @@ import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.UnknownT.unknownOf;
 
 import com.google.api.expr.v1alpha1.Type;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +92,8 @@ class NativePlanTest {
               Decls.newVar("s", Decls.String),
               Decls.newVar("n", Decls.Null),
               Decls.newVar("attrs", Decls.newMapType(Decls.String, Decls.Int)),
+              Decls.newVar("other", Decls.newMapType(Decls.String, Decls.Int)),
+              Decls.newVar("t", Decls.Timestamp),
               Decls.newVar("labels", Decls.newMapType(Decls.String, Decls.String)),
               Decls.newVar("numbers", Decls.newListType(Decls.Int)),
               Decls.newVar("doubles", Decls.newListType(Decls.Double)),
@@ -665,6 +668,62 @@ class NativePlanTest {
           }) {
         assertThat(env.program(ast, evalOptions(options)).eval(Map.of("attrs", attrs)).getVal())
             .isEqualTo(intOf(42));
+      }
+    }
+  }
+
+  @Test
+  void adapterExceptionsAreErrorsThatLogicalOperatorsAbsorb() {
+    // The default adapter cannot represent Instant.MAX as a CEL timestamp.
+    Map<String, Object> vars = Map.of("t", Instant.MAX);
+    Ast ast = compile("t == t || true");
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal()).isSameAs(True);
+    }
+    assertThat(env.program(compile("t")).eval(vars).getVal()).isInstanceOf(Err.class);
+  }
+
+  @Test
+  void constantQualifiersFindCelValueKeysInHostMaps() {
+    Map<String, Object> vars = Map.of("attrs", Map.of(stringOf("answer"), intOf(41)));
+    for (String expression : new String[] {"attrs['answer'] + 1", "attrs.answer + 1"}) {
+      Ast ast = compile(expression);
+      for (EvalOption[] options :
+          new EvalOption[][] {
+            {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+          }) {
+        assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+            .describedAs(expression)
+            .isEqualTo(intOf(42));
+      }
+    }
+    Val missing = env.program(compile("attrs['missing']")).eval(vars).getVal();
+    assertThat(missing).isInstanceOf(Err.class);
+    assertThat(missing.toString()).contains("missing");
+  }
+
+  @Test
+  void conditionalMapBranchesUseTheHostMapLookup() {
+    TreeMap<String, Long> host = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    host.put("Answer", 41L);
+    for (String expression :
+        new String[] {"(b ? attrs : other).answer + 1", "(b ? attrs : other)['answer'] + 1"}) {
+      Ast ast = compile(expression);
+      for (Map<String, Object> vars :
+          List.of(
+              Map.<String, Object>of("b", true, "attrs", host, "other", Map.of()),
+              Map.<String, Object>of("b", false, "attrs", Map.of(), "other", host))) {
+        for (EvalOption[] options :
+            new EvalOption[][] {
+              {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+            }) {
+          assertThat(env.program(ast, evalOptions(options)).eval(vars).getVal())
+              .describedAs("%s with %s", expression, vars.get("b"))
+              .isEqualTo(intOf(42));
+        }
       }
     }
   }

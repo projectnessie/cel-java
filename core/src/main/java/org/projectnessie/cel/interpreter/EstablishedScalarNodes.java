@@ -91,33 +91,16 @@ class EvalIdent extends AbstractEval implements Coster {
     this.partialEval = partialEval;
   }
 
-  @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(Activation ctx) {
-    if (partialEval && ctx instanceof PartialActivation partialActivation) {
-      for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
-        if (pattern.variableMatches(name)) {
-          return unknownOf(id);
-        }
-      }
-    }
-
-    Object value;
+    Object value = resolveRaw(ctx);
     try {
-      value = ctx.resolve(name);
-    } catch (ErrException failure) {
-      return failure.getErr();
+      return adapter.nativeToValue(value);
     } catch (Exception failure) {
-      return newErr(failure, failure.toString());
+      return errorOf(failure);
     }
-    if (Activation.ABSENT == value) {
-      RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
-      return newErr(err, err.toString());
-    }
-    return adapter.nativeToValue(value);
   }
 
-  @SuppressWarnings("DuplicatedCode")
   protected final Object resolveRaw(Activation ctx) {
     if (partialEval && ctx instanceof PartialActivation partialActivation) {
       for (AttributePattern pattern : partialActivation.unknownAttributePatterns()) {
@@ -130,16 +113,25 @@ class EvalIdent extends AbstractEval implements Coster {
     Object value;
     try {
       value = ctx.resolve(name);
-    } catch (ErrException failure) {
-      return failure.getErr();
     } catch (Exception failure) {
-      return newErr(failure, failure.toString());
+      return errorOf(failure);
     }
     if (Activation.ABSENT == value) {
       RuntimeException err = noSuchAttributeException("id: " + id + ", names: [" + name + "]");
       return newErr(err, err.toString());
     }
     return value;
+  }
+
+  /**
+   * Returns an exception from resolving or adapting the variable as an error value, as {@link
+   * EvalAttr} does, so that logical operators can absorb it.
+   */
+  static Val errorOf(Exception failure) {
+    if (failure instanceof ErrException err) {
+      return err.getErr();
+    }
+    return newErr(failure, failure.toString());
   }
 
   @Override

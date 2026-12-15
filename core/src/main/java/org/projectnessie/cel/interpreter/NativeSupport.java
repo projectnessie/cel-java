@@ -29,7 +29,11 @@ final class NativeSupport {
   private NativeSupport() {}
 
   static Val adapt(TypeAdapter adapter, Object value) {
-    return adapter.nativeToValue(value);
+    try {
+      return adapter.nativeToValue(value);
+    } catch (Exception failure) {
+      return EvalIdent.errorOf(failure);
+    }
   }
 
   static long intValue(TypeAdapter adapter, Object value) {

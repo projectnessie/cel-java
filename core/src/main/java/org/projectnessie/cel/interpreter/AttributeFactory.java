@@ -873,7 +873,11 @@ final class StringQualifier implements Coster, ConstantQualifierEquator, Qualifi
         if (m.containsKey(s)) {
           return NullValue;
         }
-        throw noSuchKeyException(s);
+        obj = CelKeyedMaps.get(m, celValue);
+        if (obj == CelKeyedMaps.ABSENT) {
+          throw noSuchKeyException(s);
+        }
+        return obj != null ? obj : NullValue;
       }
     } else if (isUnknown(obj)) {
       return obj;
@@ -952,7 +956,10 @@ final class DoubleQualifier implements Coster, ConstantQualifierEquator {
         if (m.containsKey(i) || m.containsKey((int) i)) {
           return null;
         }
-        throw noSuchKeyException(i);
+        obj = CelKeyedMaps.get(m, celValue);
+        if (obj == CelKeyedMaps.ABSENT) {
+          throw noSuchKeyException(i);
+        }
       }
       return obj;
     }
@@ -1140,7 +1147,10 @@ final class UintQualifier implements Coster, ConstantQualifierEquator {
     if (obj instanceof Map m) {
       obj = m.get(ULong.valueOf(i));
       if (obj == null) {
-        throw noSuchKeyException(i);
+        obj = CelKeyedMaps.get(m, celValue);
+        if (obj == CelKeyedMaps.ABSENT) {
+          throw noSuchKeyException(i);
+        }
       }
       return obj;
     }
@@ -1223,7 +1233,10 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
         if (m.containsKey(b)) {
           return null;
         }
-        throw noSuchKeyException(b);
+        obj = CelKeyedMaps.get(m, celValue);
+        if (obj == CelKeyedMaps.ABSENT) {
+          throw noSuchKeyException(b);
+        }
       }
     } else if (isUnknown(obj)) {
       return obj;
@@ -1272,6 +1285,28 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
  * Not actually a qualifier, but conformance-tests require this, although it's actually an error
  * condition.
  */
+/** Constant-key lookups in host maps whose keys are CEL values instead of Java values. */
+final class CelKeyedMaps {
+  /** Returned by {@link #get} when the map has no entry for the key. */
+  static final Object ABSENT = new Object();
+
+  private CelKeyedMaps() {}
+
+  /**
+   * Looks up a key in a host map built with CEL value keys, for example {@code
+   * Map.of(stringOf("a"), intOf(1))}, after the Java key missed. Maps keyed by Java values cannot
+   * contain such a key, so a miss there needs no second lookup.
+   */
+  @SuppressWarnings("rawtypes")
+  static Object get(Map m, Val key) {
+    if (m.isEmpty() || !(m.keySet().iterator().next() instanceof Val)) {
+      return ABSENT;
+    }
+    Object value = m.get(key);
+    return value != null || m.containsKey(key) ? value : ABSENT;
+  }
+}
+
 record NullQualifier(long id, Val celValue, TypeAdapter adapter)
     implements Coster, ConstantQualifierEquator {
 

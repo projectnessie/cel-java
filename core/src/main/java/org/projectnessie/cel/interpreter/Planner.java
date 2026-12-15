@@ -870,8 +870,9 @@ final class Planner implements InterpretablePlanner {
     Interpretable f = args[2];
 
     Interpretable establishedCond = asEstablished(cond);
-    Attribute tAttr = conditionalBranchAttribute(t);
-    Attribute fAttr = conditionalBranchAttribute(f);
+    Call call = expr.getCallExpr();
+    Attribute tAttr = conditionalBranchAttribute(hostMapOperand(call.getArgs(1), t));
+    Attribute fAttr = conditionalBranchAttribute(hostMapOperand(call.getArgs(2), f));
 
     Attribute attribute =
         attrFactory.conditionalAttribute(expr.getId(), establishedCond, tAttr, fAttr);
@@ -910,6 +911,20 @@ final class Planner implements InterpretablePlanner {
       }
     }
     return new EvalAttr(adapter, attribute);
+  }
+
+  /**
+   * Like a field selection, a conditional branch of a checked map variable reads the variable as an
+   * attribute, so qualifiers look up the host map directly instead of adapting all of it.
+   */
+  private Interpretable hostMapOperand(Expr operandExpr, Interpretable planned) {
+    Type type = typeMap.get(operandExpr.getId());
+    return planned.getClass() == EvalIdent.class
+            && isCheckedVariable(operandExpr)
+            && type != null
+            && type.getTypeKindCase() == Type.TypeKindCase.MAP_TYPE
+        ? planSelectOperand(operandExpr)
+        : planned;
   }
 
   private Attribute conditionalBranchAttribute(Interpretable branch) {
