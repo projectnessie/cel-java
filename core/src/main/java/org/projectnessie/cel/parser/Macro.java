@@ -213,17 +213,15 @@ public final class Macro {
         result = accuIdent.get();
         break;
       case quantifierExistsOne:
-        Expr zeroExpr = eh.literalInt(0);
-        Expr oneExpr = eh.literalInt(1);
-        init = zeroExpr;
+        init = eh.literalInt(0);
         condition = eh.literalBool(true);
         step =
             eh.globalCall(
                 Operator.Conditional.id,
                 args.get(1),
-                eh.globalCall(Operator.Add.id, accuIdent.get(), oneExpr),
+                eh.globalCall(Operator.Add.id, accuIdent.get(), eh.literalInt(1)),
                 accuIdent.get());
-        result = eh.globalCall(Operator.Equals.id, accuIdent.get(), oneExpr);
+        result = eh.globalCall(Operator.Equals.id, accuIdent.get(), eh.literalInt(1));
         break;
       default:
         throw new ErrorWithLocation(null, String.format("unrecognized quantifier '%s'", kind));
@@ -266,17 +264,15 @@ public final class Macro {
         result = accuIdent.get();
         break;
       case quantifierExistsOne:
-        Expr zeroExpr = eh.literalInt(0);
-        Expr oneExpr = eh.literalInt(1);
-        init = zeroExpr;
+        init = eh.literalInt(0);
         condition = eh.literalBool(true);
         step =
             eh.globalCall(
                 Operator.Conditional.id,
                 args.get(2),
-                eh.globalCall(Operator.Add.id, accuIdent.get(), oneExpr),
+                eh.globalCall(Operator.Add.id, accuIdent.get(), eh.literalInt(1)),
                 accuIdent.get());
-        result = eh.globalCall(Operator.Equals.id, accuIdent.get(), oneExpr);
+        result = eh.globalCall(Operator.Equals.id, accuIdent.get(), eh.literalInt(1));
         break;
       default:
         throw new ErrorWithLocation(null, String.format("unrecognized quantifier '%s'", kind));
@@ -301,15 +297,15 @@ public final class Macro {
       fn = args.get(1);
     }
 
-    Expr accuExpr = eh.ident(AccumulatorName);
+    Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
     Expr init = eh.newList();
     Expr condition = eh.literalBool(true);
-    Expr step = eh.globalCall(Operator.Add.id, accuExpr, eh.newList(fn));
+    Expr step = eh.globalCall(Operator.Add.id, accuIdent.get(), eh.newList(fn));
 
     if (filter != null) {
-      step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
+      step = eh.globalCall(Operator.Conditional.id, filter, step, accuIdent.get());
     }
-    return eh.fold(v, target, AccumulatorName, init, condition, step, accuExpr);
+    return eh.fold(v, target, AccumulatorName, init, condition, step, accuIdent.get());
   }
 
   static Expr makeFilter(ExprHelper eh, Expr target, List<Expr> args) {
@@ -319,12 +315,12 @@ public final class Macro {
     }
 
     Expr filter = args.get(1);
-    Expr accuExpr = eh.ident(AccumulatorName);
+    Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
     Expr init = eh.newList();
     Expr condition = eh.literalBool(true);
-    Expr step = eh.globalCall(Operator.Add.id, accuExpr, eh.newList(args.get(0)));
-    step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
-    return eh.fold(v, target, AccumulatorName, init, condition, step, accuExpr);
+    Expr step = eh.globalCall(Operator.Add.id, accuIdent.get(), eh.newList(args.get(0)));
+    step = eh.globalCall(Operator.Conditional.id, filter, step, accuIdent.get());
+    return eh.fold(v, target, AccumulatorName, init, condition, step, accuIdent.get());
   }
 
   static Expr makeTransformList(ExprHelper eh, Expr target, List<Expr> args) {
@@ -350,15 +346,15 @@ public final class Macro {
       fn = args.get(2);
     }
 
-    Expr accuExpr = eh.ident(AccumulatorName);
+    Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
     Expr init = eh.newList();
     Expr condition = eh.literalBool(true);
-    Expr step = eh.globalCall(Operator.Add.id, accuExpr, eh.newList(fn));
+    Expr step = eh.globalCall(Operator.Add.id, accuIdent.get(), eh.newList(fn));
 
     if (filter != null) {
-      step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
+      step = eh.globalCall(Operator.Conditional.id, filter, step, accuIdent.get());
     }
-    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuExpr);
+    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuIdent.get());
   }
 
   static Expr makeTransformMap(ExprHelper eh, Expr target, List<Expr> args) {
@@ -384,16 +380,16 @@ public final class Macro {
       fn = args.get(2);
     }
 
-    Expr accuExpr = eh.ident(AccumulatorName);
+    Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
     Expr init = eh.newMap(emptyList());
     Expr condition = eh.literalBool(true);
     Entry transformedEntry = eh.newMapEntry(eh.ident(v), fn);
     Expr step = eh.newMap(List.of(transformedEntry));
 
     if (filter != null) {
-      step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
+      step = eh.globalCall(Operator.Conditional.id, filter, step, accuIdent.get());
     }
-    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuExpr);
+    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuIdent.get());
   }
 
   static Expr makeBind(ExprHelper eh, Expr target, List<Expr> args) {
