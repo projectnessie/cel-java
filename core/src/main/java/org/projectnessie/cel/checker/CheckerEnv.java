@@ -225,10 +225,14 @@ public final class CheckerEnv {
       }
     }
 
+    // The params of an instance overload include the receiver as the first parameter, whereas the
+    // arg count of a receiver-style macro only counts the arguments following the receiver.
+    int overloadArgCount = overload.getParamsCount() - (overload.getIsInstanceFunction() ? 1 : 0);
+
     for (Macro macro : Macro.AllMacros) {
       if (macro.function().equals(f.getName())
           && macro.isReceiverStyle() == overload.getIsInstanceFunction()
-          && macro.argCount() == overload.getParamsCount()) {
+          && macro.argCount() == overloadArgCount) {
         errMsgs.add(overlappingMacroError(f.getName(), macro.argCount()));
         hasErr = true;
       }
