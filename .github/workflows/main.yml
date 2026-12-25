@@ -42,6 +42,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
+          verify-signature: true
           java-version: ${{ matrix.java-version }}
 
       - name: Setup Gradle and Caches
