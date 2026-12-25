@@ -50,6 +50,108 @@ public class CheckerEnvTest {
   }
 
   @Test
+  void overlappingReceiverMacro() {
+    CheckerEnv env = newStandardCheckerEnv(Container.defaultContainer, newRegistry());
+    // The params of an instance overload include the receiver, the macro's arg count does not:
+    // filter() takes 2 args after the receiver, so the overload has 3 params.
+    Assertions.assertThatThrownBy(
+            () ->
+                env.add(
+                    Decls.newFunction(
+                        "filter",
+                        Decls.newInstanceOverload(
+                            "filter_list_dyn_dyn",
+                            Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                            Decls.Dyn))))
+        .hasMessage("overlapping macro for name 'filter' with 2 args");
+  }
+
+  @Test
+  void overlappingReceiverMacroWithTwoVars() {
+    // all/exists/exists_one/existsOne/map have a 3-arg (two-variable) macro form, which collides
+    // with instance overloads having 4 params (receiver included).
+    for (String name : Arrays.asList("all", "exists", "exists_one", "existsOne", "map")) {
+      CheckerEnv env = newStandardCheckerEnv(Container.defaultContainer, newRegistry());
+      Assertions.assertThatThrownBy(
+              () ->
+                  env.add(
+                      Decls.newFunction(
+                          name,
+                          Decls.newInstanceOverload(
+                              name + "_receiver_dyn_dyn_dyn",
+                              Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                              Decls.Dyn))))
+          .hasMessage("overlapping macro for name '" + name + "' with 3 args");
+    }
+  }
+
+  @Test
+  void overlappingReceiverMacroReportsArgCountWithoutReceiver() {
+    // all/exists/exists_one/map also have a 2-arg macro form, which collides with instance
+    // overloads having 3 params (receiver included). existsOne only has the 3-arg form.
+    for (String name : Arrays.asList("all", "exists", "exists_one", "map")) {
+      CheckerEnv env = newStandardCheckerEnv(Container.defaultContainer, newRegistry());
+      Assertions.assertThatThrownBy(
+              () ->
+                  env.add(
+                      Decls.newFunction(
+                          name,
+                          Decls.newInstanceOverload(
+                              name + "_receiver_dyn_dyn",
+                              Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                              Decls.Dyn))))
+          .hasMessage("overlapping macro for name '" + name + "' with 2 args");
+    }
+  }
+
+  @Test
+  void receiverOverloadsWithOtherAritiesDoNotOverlapMacros() {
+    CheckerEnv env = newStandardCheckerEnv(Container.defaultContainer, newRegistry());
+
+    // filter only has a 2-arg macro, so 1 and 3 args after the receiver are fine.
+    env.add(
+        Decls.newFunction(
+            "filter",
+            Decls.newInstanceOverload(
+                "filter_receiver_dyn", Arrays.asList(Decls.Dyn, Decls.Dyn), Decls.Dyn),
+            Decls.newInstanceOverload(
+                "filter_receiver_dyn_dyn_dyn",
+                Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                Decls.Dyn)));
+
+    // map has 2- and 3-arg macros, so 1 and 4 args after the receiver are fine.
+    env.add(
+        Decls.newFunction(
+            "map",
+            Decls.newInstanceOverload(
+                "map_receiver_dyn", Arrays.asList(Decls.Dyn, Decls.Dyn), Decls.Dyn),
+            Decls.newInstanceOverload(
+                "map_receiver_dyn_dyn_dyn_dyn",
+                Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                Decls.Dyn)));
+
+    // existsOne only has a 3-arg macro, so 2 args after the receiver is fine.
+    env.add(
+        Decls.newFunction(
+            "existsOne",
+            Decls.newInstanceOverload(
+                "existsOne_receiver_dyn_dyn",
+                Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                Decls.Dyn)));
+
+    // Global overloads only collide with global macros, regardless of the receiver arity.
+    env.add(
+        Decls.newFunction(
+            "filter",
+            Decls.newOverload(
+                "filter_dyn_dyn", Arrays.asList(Decls.Dyn, Decls.Dyn), Decls.Dyn),
+            Decls.newOverload(
+                "filter_dyn_dyn_dyn",
+                Arrays.asList(Decls.Dyn, Decls.Dyn, Decls.Dyn),
+                Decls.Dyn)));
+  }
+
+  @Test
   void overlappingOverload() {
     CheckerEnv env = newStandardCheckerEnv(Container.defaultContainer, newRegistry());
     Type paramA = Decls.newTypeParamType("A");
