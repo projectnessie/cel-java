@@ -22,9 +22,12 @@ import com.google.api.expr.v1alpha1.Expr;
 import com.google.api.expr.v1alpha1.Expr.CreateStruct.Entry;
 import com.google.api.expr.v1alpha1.Expr.ExprKindCase;
 import com.google.api.expr.v1alpha1.SourceInfo;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.common.CELError;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.Source;
@@ -491,21 +494,21 @@ class ParserTest {
             + "  // Init\n"
             + "  0^#5:*expr.Constant_INT64_VALUE#,\n"
             + "  // LoopCondition\n"
-            + "  true^#7:*expr.Constant_BOOL_VALUE#,\n"
+            + "  true^#6:*expr.Constant_BOOL_VALUE#,\n"
             + "  // LoopStep\n"
             + "  _?_:_(\n"
             + "    f^#4:*expr.Expr_IDENT_EXPR#,\n"
             + "    _+_(\n"
-            + "      __result__^#8:*expr.Expr_IDENT_EXPR#,\n"
-            + "      1^#6:*expr.Constant_INT64_VALUE#\n"
+            + "      __result__^#7:*expr.Expr_IDENT_EXPR#,\n"
+            + "      1^#8:*expr.Constant_INT64_VALUE#\n"
             + "    )^#9:*expr.Expr_CALL_EXPR#,\n"
             + "    __result__^#10:*expr.Expr_IDENT_EXPR#\n"
             + "  )^#11:*expr.Expr_CALL_EXPR#,\n"
             + "  // Result\n"
             + "  _==_(\n"
             + "    __result__^#12:*expr.Expr_IDENT_EXPR#,\n"
-            + "    1^#6:*expr.Constant_INT64_VALUE#\n"
-            + "  )^#13:*expr.Expr_CALL_EXPR#)^#14:*expr.Expr_COMPREHENSION_EXPR#",
+            + "    1^#13:*expr.Constant_INT64_VALUE#\n"
+            + "  )^#14:*expr.Expr_CALL_EXPR#)^#15:*expr.Expr_COMPREHENSION_EXPR#",
         "",
         "",
       },
@@ -520,18 +523,18 @@ class ParserTest {
             + "  // Accumulator\n"
             + "  __result__,\n"
             + "  // Init\n"
-            + "  []^#6:*expr.Expr_LIST_EXPR#,\n"
+            + "  []^#5:*expr.Expr_LIST_EXPR#,\n"
             + "  // LoopCondition\n"
-            + "  true^#7:*expr.Constant_BOOL_VALUE#,\n"
+            + "  true^#6:*expr.Constant_BOOL_VALUE#,\n"
             + "  // LoopStep\n"
             + "  _+_(\n"
-            + "    __result__^#5:*expr.Expr_IDENT_EXPR#,\n"
+            + "    __result__^#7:*expr.Expr_IDENT_EXPR#,\n"
             + "    [\n"
             + "      f^#4:*expr.Expr_IDENT_EXPR#\n"
             + "    ]^#8:*expr.Expr_LIST_EXPR#\n"
             + "  )^#9:*expr.Expr_CALL_EXPR#,\n"
             + "  // Result\n"
-            + "  __result__^#5:*expr.Expr_IDENT_EXPR#)^#10:*expr.Expr_COMPREHENSION_EXPR#",
+            + "  __result__^#10:*expr.Expr_IDENT_EXPR#)^#11:*expr.Expr_COMPREHENSION_EXPR#",
         "",
         "",
       },
@@ -546,22 +549,22 @@ class ParserTest {
             + "  // Accumulator\n"
             + "  __result__,\n"
             + "  // Init\n"
-            + "  []^#7:*expr.Expr_LIST_EXPR#,\n"
+            + "  []^#6:*expr.Expr_LIST_EXPR#,\n"
             + "  // LoopCondition\n"
-            + "  true^#8:*expr.Constant_BOOL_VALUE#,\n"
+            + "  true^#7:*expr.Constant_BOOL_VALUE#,\n"
             + "  // LoopStep\n"
             + "  _?_:_(\n"
             + "    p^#4:*expr.Expr_IDENT_EXPR#,\n"
             + "    _+_(\n"
-            + "      __result__^#6:*expr.Expr_IDENT_EXPR#,\n"
+            + "      __result__^#8:*expr.Expr_IDENT_EXPR#,\n"
             + "      [\n"
             + "        f^#5:*expr.Expr_IDENT_EXPR#\n"
             + "      ]^#9:*expr.Expr_LIST_EXPR#\n"
             + "    )^#10:*expr.Expr_CALL_EXPR#,\n"
-            + "    __result__^#6:*expr.Expr_IDENT_EXPR#\n"
-            + "  )^#11:*expr.Expr_CALL_EXPR#,\n"
+            + "    __result__^#11:*expr.Expr_IDENT_EXPR#\n"
+            + "  )^#12:*expr.Expr_CALL_EXPR#,\n"
             + "  // Result\n"
-            + "  __result__^#6:*expr.Expr_IDENT_EXPR#)^#12:*expr.Expr_COMPREHENSION_EXPR#",
+            + "  __result__^#13:*expr.Expr_IDENT_EXPR#)^#14:*expr.Expr_COMPREHENSION_EXPR#",
         "",
         "",
       },
@@ -576,22 +579,22 @@ class ParserTest {
             + "  // Accumulator\n"
             + "  __result__,\n"
             + "  // Init\n"
-            + "  []^#6:*expr.Expr_LIST_EXPR#,\n"
+            + "  []^#5:*expr.Expr_LIST_EXPR#,\n"
             + "  // LoopCondition\n"
-            + "  true^#7:*expr.Constant_BOOL_VALUE#,\n"
+            + "  true^#6:*expr.Constant_BOOL_VALUE#,\n"
             + "  // LoopStep\n"
             + "  _?_:_(\n"
             + "    p^#4:*expr.Expr_IDENT_EXPR#,\n"
             + "    _+_(\n"
-            + "      __result__^#5:*expr.Expr_IDENT_EXPR#,\n"
+            + "      __result__^#7:*expr.Expr_IDENT_EXPR#,\n"
             + "      [\n"
             + "        v^#3:*expr.Expr_IDENT_EXPR#\n"
             + "      ]^#8:*expr.Expr_LIST_EXPR#\n"
             + "    )^#9:*expr.Expr_CALL_EXPR#,\n"
-            + "    __result__^#5:*expr.Expr_IDENT_EXPR#\n"
-            + "  )^#10:*expr.Expr_CALL_EXPR#,\n"
+            + "    __result__^#10:*expr.Expr_IDENT_EXPR#\n"
+            + "  )^#11:*expr.Expr_CALL_EXPR#,\n"
             + "  // Result\n"
-            + "  __result__^#5:*expr.Expr_IDENT_EXPR#)^#11:*expr.Expr_COMPREHENSION_EXPR#",
+            + "  __result__^#12:*expr.Expr_IDENT_EXPR#)^#13:*expr.Expr_COMPREHENSION_EXPR#",
         "",
         "",
       },
@@ -1368,6 +1371,63 @@ class ParserTest {
     Expr optionalSelect = parsed.getExpr();
     assertThat(optionalSelect.getId())
         .isNotEqualTo(optionalSelect.getCallExpr().getArgs(1).getId());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "has(m.f)",
+        "m.all(v, f)",
+        "m.all(v, w, f)",
+        "m.exists(v, f)",
+        "m.exists(v, w, f)",
+        "m.exists_one(v, f)",
+        "m.exists_one(v, w, f)",
+        "m.existsOne(v, w, f)",
+        "m.map(v, f)",
+        "m.map(v, p, f)",
+        "m.filter(v, p)",
+        "m.transformList(i, v, f)",
+        "m.transformList(i, v, p, f)",
+        "m.transformMap(k, v, f)",
+        "m.transformMap(k, v, p, f)",
+        "cel.bind(v, e, r)",
+        "[1].map(x, [2].filter(y, y > x).exists_one(z, z == 1))",
+        "[1].exists_one(x, x > 0) && [2].map(y, y).exists_one(z, z > 0)"
+      })
+  void macroExpansionUsesDistinctExpressionIds(String expression) {
+    ParseResult parsed = Parser.parseAllMacros(Source.newTextSource(expression));
+    assertThat(parsed.getErrors().getErrors()).isEmpty();
+
+    assertThat(collectIds(parsed.getExpr()))
+        .describedAs(expression)
+        .doesNotContain(0L)
+        .doesNotHaveDuplicates();
+  }
+
+  @Test
+  void blockMacroExpansionUsesDistinctExpressionIds() {
+    ParseResult parsed =
+        Parser.parseWithMacros(
+            Source.newTextSource("cel.block([a, cel.index(0) + 1], cel.index(1))"),
+            Macro.TestOnlyBlockMacros);
+    assertThat(parsed.getErrors().getErrors()).isEmpty();
+
+    assertThat(collectIds(parsed.getExpr())).doesNotContain(0L).doesNotHaveDuplicates();
+  }
+
+  /** Collects the IDs of all {@link Expr} and struct {@link Entry} nodes in the tree. */
+  private static List<Long> collectIds(Expr expr) {
+    List<Long> ids = new ArrayList<>();
+    Debug.toAdornedDebugString(expr, elem -> {
+      if (elem instanceof Expr e) {
+        ids.add(e.getId());
+      } else if (elem instanceof Entry entry) {
+        ids.add(entry.getId());
+      }
+      return "";
+    });
+    return ids;
   }
 
   static class KindAndIdAdorner implements Debug.Adorner {

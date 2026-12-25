@@ -25,12 +25,19 @@ import static org.projectnessie.cel.common.types.NullT.NullValue;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.extension.OptionalLib.optionals;
 
+import com.google.api.expr.v1alpha1.Expr;
+import com.google.api.expr.v1alpha1.Expr.CreateStruct.Entry;
 import com.google.api.expr.v1alpha1.Type;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env;
 import org.projectnessie.cel.Program;
 import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.debug.Debug;
 import org.projectnessie.cel.common.types.Err;
 
 class OptionalLibTest {
@@ -126,6 +133,30 @@ class OptionalLibTest {
     assertEvaluates("optional.of(1).optFlatMap(x, optional.of(x + 1)).value()", intOf(2));
     assertEvaluates(
         "optional.ofNonZeroValue(0).optFlatMap(x, optional.of(x / 0)).hasValue()", False);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "optional.of(1).optMap(x, x + 1)",
+        "optional.of(1).optFlatMap(x, optional.of(x + 1))",
+        "optional.none().optMap(x, x).optFlatMap(y, optional.of(y))"
+      })
+  void optionalMapMacrosUseDistinctExpressionIds(String expression) {
+    Env env = newEnv(optionals());
+    Env.AstIssuesTuple parsed = env.parse(expression);
+    assertThat(parsed.hasIssues()).describedAs(expression).isFalse();
+
+    List<Long> ids = new ArrayList<>();
+    Debug.toAdornedDebugString(parsed.getAst().getExpr(), elem -> {
+      if (elem instanceof Expr e) {
+        ids.add(e.getId());
+      } else if (elem instanceof Entry entry) {
+        ids.add(entry.getId());
+      }
+      return "";
+    });
+    assertThat(ids).describedAs(expression).doesNotContain(0L).doesNotHaveDuplicates();
   }
 
   @Test

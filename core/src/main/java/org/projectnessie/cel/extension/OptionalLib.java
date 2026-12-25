@@ -225,12 +225,11 @@ public final class OptionalLib implements Library {
       throw new ErrorWithLocation(location, "argument must be a simple name");
     }
 
-    Expr boundTarget = eh.ident(OPTIONAL_MACRO_TARGET);
-    Expr value = eh.receiverCall(OPTIONAL_VALUE, boundTarget, emptyList());
+    Expr value = eh.receiverCall(OPTIONAL_VALUE, eh.ident(OPTIONAL_MACRO_TARGET), emptyList());
     Expr iterRange =
         eh.globalCall(
             Operator.Conditional.id,
-            eh.receiverCall(OPTIONAL_HAS_VALUE, boundTarget, emptyList()),
+            eh.receiverCall(OPTIONAL_HAS_VALUE, eh.ident(OPTIONAL_MACRO_TARGET), emptyList()),
             eh.newList(value),
             eh.newList());
     Expr init = eh.globalCall(OPTIONAL_NONE);
