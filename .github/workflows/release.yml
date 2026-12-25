@@ -25,6 +25,10 @@ on:
         description: 'The NEXT version to release - e.g. `0.6.0` without the -SNAPSHOT suffix'
         required: true
 
+# Jobs that need more than this must declare it explicitly.
+permissions:
+  contents: read
+
 jobs:
   release:
     name: Release
