@@ -20,7 +20,6 @@ import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
 import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
 import static org.projectnessie.cel.common.types.Err.errTimestampOutOfRange;
-import static org.projectnessie.cel.common.types.Err.rangeError;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.ListT.newDoubleArrayList;
 import static org.projectnessie.cel.common.types.ListT.newGenericArrayList;
@@ -62,7 +61,6 @@ import java.util.function.Supplier;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
-import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.MapT;
@@ -119,7 +117,8 @@ public final class TypeAdapterSupport {
     NativeToValueExact.put(NullValue.class, (a, value) -> NullT.NullValue);
     NativeToValueExact.put(ListValue.class, (a, value) -> newJSONList(a, (ListValue) value));
     NativeToValueExact.put(
-        UInt32Value.class, (a, value) -> uintOf(((UInt32Value) value).getValue()));
+        UInt32Value.class,
+        (a, value) -> uintOf(Integer.toUnsignedLong(((UInt32Value) value).getValue())));
     NativeToValueExact.put(
         UInt64Value.class, (a, value) -> uintOf(((UInt64Value) value).getValue()));
     NativeToValueExact.put(Struct.class, (a, value) -> newJSONStruct(a, (Struct) value));
@@ -310,10 +309,10 @@ public final class TypeAdapterSupport {
   public static int valueToInt(Val value) {
     if (value instanceof IntT || value instanceof UintT) {
       long longValue = value.intValue();
-      if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
-        Err.throwErrorAsIllegalStateException(rangeError(longValue, "Java int"));
+      // Large uint values are negative.
+      if (longValue == (int) longValue && (longValue >= 0 || value instanceof IntT)) {
+        return (int) longValue;
       }
-      return (int) longValue;
     }
     return legacyValueToNative(value, int.class);
   }

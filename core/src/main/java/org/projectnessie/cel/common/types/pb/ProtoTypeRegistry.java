@@ -38,6 +38,7 @@ import static org.projectnessie.cel.common.types.TimestampT.TimestampType;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
 import static org.projectnessie.cel.common.types.UintT.UintType;
+import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.pb.Db.collectFileDescriptorSet;
 import static org.projectnessie.cel.common.types.pb.Db.newDb;
 import static org.projectnessie.cel.common.types.pb.DefaultTypeAdapter.maybeUnwrapValue;
@@ -426,6 +427,20 @@ public final class ProtoTypeRegistry
         && value instanceof Lister) {
       return toNativeRepeatedFieldValue((Lister) value, fieldDesc);
     }
+    if (fieldDesc.getType() == FieldDescriptor.Type.UINT32
+        || fieldDesc.getType() == FieldDescriptor.Type.FIXED32) {
+      if (!fieldDesc.isRepeated()) {
+        return toUint32FieldValue(value);
+      }
+      if (value instanceof Lister list) {
+        int size = list.nativeSize();
+        List<Object> converted = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+          converted.add(toUint32FieldValue(list.nativeGetAt(i)));
+        }
+        return converted;
+      }
+    }
     return valueToNative(value, field.reflectType());
   }
 
@@ -548,6 +563,10 @@ public final class ProtoTypeRegistry
         : valueToNative(value, Integer.class);
   }
 
+  private Integer toUint32FieldValue(Val value) {
+    return toUnsignedInt(value instanceof IntT ? uintOf(value.intValue()) : value);
+  }
+
   private int toUnsignedInt(Val value) {
     long unsigned = valueToNative(value, ULong.class).longValue();
     if (Long.compareUnsigned(unsigned, 0xffff_ffffL) > 0) {
@@ -608,25 +627,30 @@ public final class ProtoTypeRegistry
   private Object intToProtoEnumValues(FieldDescription field, Object value) {
     EnumDescriptor enumType = field.descriptor().getEnumType();
     if (value instanceof Number) {
-      int enumValue = ((Number) value).intValue();
-      value = enumType.findValueByNumberCreatingIfUnknown(enumValue);
+      value = enumValue(enumType, value);
     } else if (value instanceof List list) {
       List newList = new ArrayList(list.size());
       for (Object o : list) {
-        int enumValue = ((Number) o).intValue();
-        newList.add(enumType.findValueByNumberCreatingIfUnknown(enumValue));
+        newList.add(enumValue(enumType, o));
       }
       value = newList;
     } else if (value.getClass().isArray()) {
       int l = Array.getLength(value);
       EnumValueDescriptor[] newArr = new EnumValueDescriptor[l];
       for (int i = 0; i < l; i++) {
-        int enumValue = ((Number) Array.get(value, i)).intValue();
-        newArr[i] = enumType.findValueByNumberCreatingIfUnknown(enumValue);
+        newArr[i] = enumValue(enumType, Array.get(value, i));
       }
       value = newArr;
     }
     return value;
+  }
+
+  private static EnumValueDescriptor enumValue(EnumDescriptor enumType, Object number) {
+    long value = ((Number) number).longValue();
+    if (value != (int) value) {
+      throwErrorAsIllegalStateException(rangeError(value, "Java int"));
+    }
+    return enumType.findValueByNumberCreatingIfUnknown((int) value);
   }
 
   /** RegisterDescriptor registers the contents of a protocol buffer `FileDescriptor`. */

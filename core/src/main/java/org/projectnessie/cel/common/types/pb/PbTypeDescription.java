@@ -222,7 +222,8 @@ public final class PbTypeDescription extends Description implements TypeDescript
     MessageToObjectExact.put(Int64Value.class, msg -> ((Int64Value) msg).getValue());
     MessageToObjectExact.put(StringValue.class, msg -> ((StringValue) msg).getValue());
     MessageToObjectExact.put(
-        UInt32Value.class, msg -> ULong.valueOf(((UInt32Value) msg).getValue()));
+        UInt32Value.class,
+        msg -> ULong.valueOf(Integer.toUnsignedLong(((UInt32Value) msg).getValue())));
     MessageToObjectExact.put(
         UInt64Value.class, msg -> ULong.valueOf(((UInt64Value) msg).getValue()));
     MessageToObjectExact.put(Duration.class, msg -> asJavaDuration((Duration) msg));
@@ -329,8 +330,9 @@ public final class PbTypeDescription extends Description implements TypeDescript
           return NullValue.NULL_VALUE;
         }
         valueField = msg.getDescriptorForType().findFieldByName("value");
-        Number value = (Number) msg.getField(valueField);
-        return ULong.valueOf(value.longValue());
+        Object value = msg.getField(valueField);
+        return ULong.valueOf(
+            value instanceof Integer i ? Integer.toUnsignedLong(i) : ((Number) value).longValue());
       case "google.protobuf.Duration":
         return asJavaDuration(Duration.newBuilder().mergeFrom(msg).build());
       case "google.protobuf.ListValue":

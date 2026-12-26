@@ -107,8 +107,8 @@ public final class UintT extends BaseVal
       return (T) Long.valueOf(i);
     }
     if (typeDesc == Integer.class || typeDesc == int.class) {
-      if (i < Integer.MIN_VALUE || i > Integer.MAX_VALUE) {
-        Err.throwErrorAsIllegalStateException(rangeError(i, "Java int"));
+      if (i < 0 || i > Integer.MAX_VALUE) {
+        Err.throwErrorAsIllegalStateException(rangeError(Long.toUnsignedString(i), "Java int"));
       }
       return (T) Integer.valueOf((int) i);
     }
