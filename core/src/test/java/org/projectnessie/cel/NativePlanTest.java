@@ -28,6 +28,7 @@ import static org.projectnessie.cel.Env.newEnv;
 import static org.projectnessie.cel.EnvOption.customTypeAdapter;
 import static org.projectnessie.cel.EnvOption.declarations;
 import static org.projectnessie.cel.EvalOption.OptDisableNativeEval;
+import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
 import static org.projectnessie.cel.EvalOption.OptOptimize;
 import static org.projectnessie.cel.EvalOption.OptPartialEval;
 import static org.projectnessie.cel.EvalOption.OptTrackState;
@@ -818,6 +819,54 @@ class NativePlanTest {
             .describedAs(expression)
             .isSameAs(True);
       }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "names[key] != 'blocked'",
+        "names[key] == null",
+        "names[dyn(null)] == null",
+        "xs[key] == null",
+        "xs[dyn(null)] == null",
+        "(b ? names : names)[key] == null",
+        "dyn(names)[key] == null",
+        "{1: 'one'}[key] == null"
+      })
+  void nullIndexesAreErrors(String expression) {
+    Env nullEnv =
+        newEnv(
+            declarations(
+                Decls.newVar("names", Decls.newMapType(Decls.Int, Decls.String)),
+                Decls.newVar("xs", Decls.newListType(Decls.String)),
+                Decls.newVar("b", Decls.Bool),
+                Decls.newVar("key", Decls.Int)));
+    // Declared as int, but the host has no value for it.
+    Map<String, Object> vars = new HashMap<>();
+    vars.put("key", null);
+    vars.put("b", true);
+    vars.put("names", Map.of(1L, "blocked"));
+    vars.put("xs", List.of("a"));
+
+    Ast ast = compile(nullEnv, expression);
+    Ast absorbed = compile(nullEnv, expression + " || true");
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {},
+          {OptOptimize},
+          {OptDisableNativeEval},
+          {OptOptimize, OptDisableNativeEval},
+          {OptTrackState},
+          {OptExhaustiveEval},
+          {OptPartialEval}
+        }) {
+      assertThat(nullEnv.program(ast, evalOptions(options)).eval(vars).getVal())
+          .describedAs("%s with %s", expression, Arrays.toString(options))
+          .isInstanceOf(Err.class);
+      assertThat(nullEnv.program(absorbed, evalOptions(options)).eval(vars).getVal())
+          .describedAs("%s || true with %s", expression, Arrays.toString(options))
+          .isSameAs(True);
     }
   }
 

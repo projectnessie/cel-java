@@ -22,6 +22,7 @@ import static org.projectnessie.cel.common.types.Err.ErrException;
 import static org.projectnessie.cel.common.types.Err.indexOutOfBoundsException;
 import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.maybeNoSuchOverloadErr;
+import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchAttributeException;
 import static org.projectnessie.cel.common.types.Err.noSuchKey;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
@@ -189,6 +190,10 @@ public interface AttributeFactory {
   static Qualifier newQualifierStatic(TypeAdapter adapter, long id, Object v) {
     if (v instanceof Attribute) {
       return new AttrQualifier(id, (Attribute) v);
+    }
+    if (v == null) {
+      // A variable used as an index can be bound to Java null, which is a CEL null value.
+      return new NullQualifier(id, NullValue, adapter);
     }
 
     Class<?> c = v.getClass();
@@ -1321,10 +1326,16 @@ record NullQualifier(long id, Val celValue, TypeAdapter adapter)
     return id;
   }
 
-  /** Qualify implements the Qualifier interface method. */
+  /**
+   * Always an error, because null is neither a map key nor a list index. Returning Java {@code
+   * null} would instead mean that the entry exists and holds a CEL null value.
+   */
   @Override
   public Object qualify(Activation vars, Object obj) {
-    return null;
+    if (isUnknown(obj)) {
+      return obj;
+    }
+    return newErr("invalid qualifier type: %s", celValue.type().typeName());
   }
 
   /** Value implements the ConstantQualifier interface */
