@@ -47,6 +47,7 @@ import org.projectnessie.cel.common.types.traits.Matcher;
 import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** String type implementation which supports addition, comparison, matching, and size functions. */
 public final class StringT extends BaseVal implements Adder, Comparer, Matcher, Receiver, Sizer {
@@ -90,6 +91,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     if (!(other instanceof StringT o)) {
       return noSuchOverload(this, "add", other);
     }
+    OperationCheckpoints.beforeConcat(s, o.s);
     return new StringT(s + o.s);
   }
 
@@ -185,7 +187,13 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     };
   }
 
-  /** Match implements traits.Matcher.Match. */
+  /**
+   * Match implements traits.Matcher.Match using {@link java.util.regex.Pattern}.
+   *
+   * <p>This direct value-level operation retains CEL-Java's legacy Java-regex behavior. Programs
+   * created through the public CEL APIs may select a different engine for the standard {@code
+   * matches} function with {@link org.projectnessie.cel.ProgramOption#regexEngine}.
+   */
   @Override
   public Val match(Val pattern) {
     if (!(pattern instanceof StringT o)) {
@@ -249,7 +257,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), s);
+    // Same value as Objects.hash(super.hashCode(), s), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(s);
   }
 
   static Val stringContains(String s, Val sub) {

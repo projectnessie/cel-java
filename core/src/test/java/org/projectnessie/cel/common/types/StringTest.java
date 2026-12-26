@@ -53,6 +53,16 @@ import org.projectnessie.cel.common.types.ref.Val;
 public class StringTest {
 
   @Test
+  void hashCodeIsUnchangedAndConsistentWithEquals() {
+    for (String value : new String[] {"", "a", "hello", "\uD83D\uDE00"}) {
+      // The previous Objects.hash value: CEL map and set iteration order must not change.
+      assertThat(stringOf(value).hashCode())
+          .isEqualTo(java.util.Objects.hash(value.hashCode(), value));
+      assertThat(stringOf(value).hashCode()).isEqualTo(stringOf(new String(value)).hashCode());
+    }
+  }
+
+  @Test
   void stringAdd() {
     assertThat(stringOf("hello").add(stringOf(" world"))).isEqualTo(stringOf("hello world"));
     assertThat(stringOf("hello").add(stringOf(" world")).equal(stringOf("hello world")))

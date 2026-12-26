@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
+import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.MapT.newMaybeWrappedMap;
 import static org.projectnessie.cel.common.types.NullT.NullValue;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
@@ -45,10 +46,43 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.types.jackson3.types.AnEnum;
 import org.projectnessie.cel.types.jackson3.types.CollectionsObject;
+import org.projectnessie.cel.types.jackson3.types.EnumWithConstantBody;
 import org.projectnessie.cel.types.jackson3.types.MetaTest;
 import org.projectnessie.cel.types.jackson3.types.RefVariantB;
 
 class Jackson3RegistryTest {
+  @Test
+  void registeredObjectsConvertWithoutTheRegistryLock() throws Exception {
+    TypeRegistry registry = Jackson3Registry.newRegistry();
+    registry.register(CollectionsObject.class);
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      // Hold the monitor that type discovery synchronizes on, as a concurrent discovery would.
+      Future<?> holder =
+          executor.submit(
+              () -> {
+                synchronized (registry) {
+                  locked.countDown();
+                  release.await();
+                }
+                return null;
+              });
+      assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<Val> converted =
+          executor.submit(() -> registry.nativeToValue(new CollectionsObject()));
+
+      assertThat(converted.get(10, TimeUnit.SECONDS)).isInstanceOf(ObjectT.class);
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
   @Test
   void nessieBranch() {
     TypeRegistry reg = Jackson3Registry.newRegistry();
@@ -180,7 +214,7 @@ class Jackson3RegistryTest {
   void copy() {
     Jackson3Registry reg = (Jackson3Registry) Jackson3Registry.newRegistry();
     reg.register(CollectionsObject.class);
-    reg.enumDescription(AnEnum.class);
+    reg.register(AnEnum.class);
 
     Jackson3Registry copy = (Jackson3Registry) reg.copy();
     assertThat(copy).isNotSameAs(reg);
@@ -196,6 +230,27 @@ class Jackson3RegistryTest {
     reg.nativeToValue(refVariantB);
     assertThat(reg.findType(refVariantB.getClass().getName())).isNotNull();
     assertThat(copy.findType(refVariantB.getClass().getName())).isNull();
+  }
+
+  @Test
+  void registerStandaloneEnum() {
+    TypeRegistry registry = Jackson3Registry.newRegistry();
+    registry.register(AnEnum.class);
+
+    String enumValueName = AnEnum.class.getName() + "." + AnEnum.ENUM_VALUE_2.name();
+    assertThat(registry.findIdent(enumValueName)).isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+    assertThat(registry.enumValue(enumValueName)).isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+    assertThat(registry.nativeToValue(AnEnum.ENUM_VALUE_2))
+        .isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+
+    TypeRegistry exactRegistry = Jackson3Registry.newExactAggregateRegistry();
+    exactRegistry.register(EnumWithConstantBody.SPECIAL);
+    String constantBodyValueName =
+        EnumWithConstantBody.class.getName() + "." + EnumWithConstantBody.SPECIAL.name();
+    assertThat(exactRegistry.findIdent(constantBodyValueName))
+        .isEqualTo(intOf(EnumWithConstantBody.SPECIAL.ordinal()));
+    assertThat(exactRegistry.nativeToValue(EnumWithConstantBody.SPECIAL))
+        .isEqualTo(intOf(EnumWithConstantBody.SPECIAL.ordinal()));
   }
 
   @Test

@@ -41,6 +41,7 @@ import org.projectnessie.cel.common.types.traits.Adder;
 import org.projectnessie.cel.common.types.traits.Comparer;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.parser.Unescape;
 
 /** Bytes type that implements ref.Val and supports add, compare, and size operations. */
@@ -74,6 +75,7 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
       return noSuchOverload(this, "add", other);
     }
     byte[] o = ((BytesT) other).b;
+    OperationCheckpoints.beforeAllocation((long) b.length + o.length);
     byte[] n = Arrays.copyOf(b, b.length + o.length);
     System.arraycopy(o, 0, n, b.length, o.length);
     return new BytesT(n, false);
