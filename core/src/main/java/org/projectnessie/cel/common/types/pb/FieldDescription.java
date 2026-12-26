@@ -221,6 +221,10 @@ public final class FieldDescription extends Description {
     }
     // pbRef = v.protoReflect();
     FieldDescriptor fd = fieldDescriptorFor(v);
+    if (fd == null && isUnsetExtension(v)) {
+      fd = desc;
+      v = DynamicMessage.getDefaultInstance(desc.getContainingType());
+    }
     Object fieldVal = getValueFromField(fd, v);
 
     Class<?> fieldType = fieldVal.getClass();
@@ -427,6 +431,10 @@ public final class FieldDescription extends Description {
   public Object getField(Object target, TypeAdapter adapter) {
     Message message = (Message) target;
     FieldDescriptor fd = fieldDescriptorFor(message);
+    if (fd == null && isUnsetExtension(message)) {
+      fd = desc;
+      message = DynamicMessage.getDefaultInstance(desc.getContainingType());
+    }
     Object value = message.getField(fd);
     if (fd.isMapField() && value instanceof List) {
       return new ProtoMapT(adapter, fd, (List<?>) value);
@@ -543,10 +551,19 @@ public final class FieldDescription extends Description {
         return field;
       }
     }
-    if (messageDesc.getFullName().equals(desc.getContainingType().getFullName())) {
-      return desc;
-    }
     return null;
+  }
+
+  /**
+   * Tests for an extension that a message from another descriptor pool does not have. The extension
+   * then has the default value of the registered extension.
+   */
+  private boolean isUnsetExtension(Message message) {
+    return desc.isExtension()
+        && message
+            .getDescriptorForType()
+            .getFullName()
+            .equals(desc.getContainingType().getFullName());
   }
 
   private static final class UnsignedLongList extends AbstractList<ULong> {

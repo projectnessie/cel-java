@@ -17,6 +17,7 @@ package org.projectnessie.cel.common.types.pb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.ListT.newValArrayList;
@@ -311,6 +312,56 @@ class ProtoValuesTest {
             "[m].exists(x, x.name == 'admin')")) {
       assertThat(eval(types, expression, withName)).describedAs(expression).isSameAs(True);
     }
+  }
+
+  /** Two pools have different descriptors for the same types. */
+  @Test
+  void messagesFromAnotherPool() throws Exception {
+    FileDescriptor registered = extensionFile();
+    FileDescriptor other = extensionFile();
+    ProtoTypeRegistry types = ProtoTypeRegistry.newRegistry();
+    types.registerDescriptor(registered);
+
+    for (FileDescriptor file : List.of(registered, other)) {
+      Descriptor type = file.findMessageTypeByName("Extended");
+      DynamicMessage unset = DynamicMessage.getDefaultInstance(type);
+      DynamicMessage set =
+          DynamicMessage.newBuilder(type)
+              .setField(file.findExtensionByName("extra"), "actual")
+              .build();
+      assertThat(eval(types, "proto.hasExt(m, 'test.extra')", unset)).isSameAs(False);
+      assertThat(eval(types, "proto.getExt(m, 'test.extra') == 'default'", unset)).isSameAs(True);
+      assertThat(eval(types, "proto.hasExt([m][0], 'test.extra')", unset)).isSameAs(False);
+      assertThat(eval(types, "proto.getExt([m][0], 'test.extra') == 'default'", unset))
+          .isSameAs(True);
+      assertThat(eval(types, "proto.getExt(m, 'test.many') == []", unset)).isSameAs(True);
+      assertThat(eval(types, "proto.hasExt(m, 'test.extra')", set)).isSameAs(True);
+      assertThat(eval(types, "proto.getExt(m, 'test.extra') == 'actual'", set)).isSameAs(True);
+    }
+  }
+
+  private static FileDescriptor extensionFile() throws DescriptorValidationException {
+    var label = FieldDescriptorProto.Label.LABEL_OPTIONAL;
+    var string = FieldDescriptorProto.Type.TYPE_STRING;
+    return FileDescriptor.buildFrom(
+        FileDescriptorProto.newBuilder()
+            .setName("extended.proto")
+            .setPackage("test")
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Extended")
+                    .addField(field("name", 1, label, string))
+                    .addExtensionRange(
+                        DescriptorProto.ExtensionRange.newBuilder().setStart(100).setEnd(200)))
+            .addExtension(
+                field("extra", 100, label, string)
+                    .setExtendee(".test.Extended")
+                    .setDefaultValue("default"))
+            .addExtension(
+                field("many", 101, FieldDescriptorProto.Label.LABEL_REPEATED, string)
+                    .setExtendee(".test.Extended"))
+            .build(),
+        new FileDescriptor[0]);
   }
 
   private static FileDescriptor requiredFile() throws DescriptorValidationException {
