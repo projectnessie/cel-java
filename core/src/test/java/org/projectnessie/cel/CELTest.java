@@ -57,6 +57,7 @@ import static org.projectnessie.cel.common.types.Err.valOrErr;
 import static org.projectnessie.cel.common.types.IntT.IntOne;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.common.types.pb.ProtoTypeRegistry.newEmptyRegistry;
 import static org.projectnessie.cel.interpreter.Activation.emptyActivation;
 import static org.projectnessie.cel.interpreter.Interpretable.newConstValue;
@@ -81,10 +82,12 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.Program.EvalResult;
 import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.CELError;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.IntT;
@@ -225,6 +228,75 @@ public class CELTest {
 
     Ast unchecked = env.parse(expression).getAst();
     assertThat(env.program(unchecked).eval(input).getVal()).isSameAs(True);
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        // Errors and unknown values matter only where the variable is used.
+        "cel.bind(x, 1 / 0, true)                      ; true",
+        "cel.bind(x, 1 / 0, x == 1 || true)            ; true",
+        "cel.bind(x, m['k'], 'k' in m && x > 1)        ; false",
+        "cel.bind(x, 1 / 0, x == 1)                    ; error",
+        "cel.bind(x, u, true)                          ; true",
+        "cel.bind(x, u, x == 1 || true)                ; true",
+        "cel.bind(x, u, x == 1)                        ; unknown",
+        // The variable isn't visible in its own value.
+        "cel.bind(x, 1, cel.bind(x, x + 1, x == 2))    ; true",
+        "cel.bind(x, [1, 2], x.exists(x, x == 2))      ; true",
+        "[1, 2].all(i, cel.bind(x, i, x == i))         ; true",
+        "cel.bind(x, null, x == null)                  ; true"
+      })
+  void bindActsLikeSubstitution(String expression, String expected) {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newVar("u", Decls.Int)));
+    Ast ast = env.compile(expression).getAst();
+    assertThat(ast.getResultType()).isEqualTo(Decls.Bool);
+    for (EvalOption option : List.of(OptPartialEval, OptTrackState, OptExhaustiveEval)) {
+      Val val =
+          env.program(ast, evalOptions(OptPartialEval, option))
+              .eval(partialVars(mapOf("m", emptyMap()), attributePattern("u")))
+              .getVal();
+      String actual = isError(val) ? "error" : isUnknown(val) ? "unknown" : val.value().toString();
+      assertThat(actual).describedAs("%s", option).isEqualTo(expected);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "[1].all(k, k, true)               ; duplicate variable name: k",
+        "[1].exists(k, k, true)            ; duplicate variable name: k",
+        "{1: 1}.existsOne(k, k, true)      ; duplicate variable name: k",
+        "[1].transformList(k, k, 1)        ; duplicate variable name: k",
+        "[1].transformMap(k, k, true, 1)   ; duplicate variable name: k",
+        "[1].all(__result__, v, true)      ; iteration variable overwrites accumulator variable",
+        "[1].all(k, __result__, true)      ; iteration variable overwrites accumulator variable",
+        "[1].all(k, 1, true)               ; argument must be a simple name"
+      })
+  void twoVariableMacrosCheckTheirVariables(String expression, String message) {
+    AstIssuesTuple astIss = newEnv().parse(expression);
+    assertThat(astIss.hasIssues()).isTrue();
+    assertThat(astIss.getIssues().getErrors())
+        .extracting(CELError::getMessage)
+        .containsExactly(message);
+  }
+
+  @Test
+  void loopsWithTheSameVariableTwiceAreIssues() {
+    Env env = newEnv();
+    ParsedExpr.Builder parsed =
+        astToParsedExpr(env.parse("[1].all(k, v, true)").getAst()).toBuilder();
+    parsed.getExprBuilder().getComprehensionExprBuilder().setIterVar2("k");
+    AstIssuesTuple astIss = env.check(parsedExprToAst(parsed.build()));
+    assertThat(astIss.getIssues().getErrors())
+        .extracting(CELError::getMessage)
+        .containsExactly("duplicate variable name: k");
   }
 
   @Test

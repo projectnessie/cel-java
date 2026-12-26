@@ -27,11 +27,13 @@ import java.util.function.Supplier;
 import org.projectnessie.cel.common.ErrorWithLocation;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.operators.Operator;
-import org.projectnessie.cel.common.types.Overloads;
 
 public final class Macro {
   /** AccumulatorName is the traditional variable name assigned to the fold accumulator variable. */
   public static final String AccumulatorName = "__result__";
+
+  /** Name of the iteration variable of a loop without iterations. Not a valid CEL identifier. */
+  private static final String UnusedIterVar = "#unused";
 
   /** AllMacros includes the list of all spec-supported macros. */
   public static final List<Macro> AllMacros =
@@ -232,16 +234,7 @@ public final class Macro {
   }
 
   static Expr makeQuantifier2(QuantifierKind kind, ExprHelper eh, Expr target, List<Expr> args) {
-    String v = extractIdent(args.get(0));
-    if (v == null) {
-      Location location = eh.offsetLocation(args.get(0).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
-    String v2 = extractIdent(args.get(1));
-    if (v2 == null) {
-      Location location = eh.offsetLocation(args.get(1).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
+    IterVars vars = extractIterVars(eh, args);
 
     Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
 
@@ -281,7 +274,7 @@ public final class Macro {
       default:
         throw new ErrorWithLocation(null, String.format("unrecognized quantifier '%s'", kind));
     }
-    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, result);
+    return eh.fold(vars.first, vars.second, target, AccumulatorName, init, condition, step, result);
   }
 
   static Expr makeMap(ExprHelper eh, Expr target, List<Expr> args) {
@@ -328,16 +321,7 @@ public final class Macro {
   }
 
   static Expr makeTransformList(ExprHelper eh, Expr target, List<Expr> args) {
-    String v = extractIdent(args.get(0));
-    if (v == null) {
-      Location location = eh.offsetLocation(args.get(0).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
-    String v2 = extractIdent(args.get(1));
-    if (v2 == null) {
-      Location location = eh.offsetLocation(args.get(1).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
+    IterVars vars = extractIterVars(eh, args);
 
     Expr fn;
     Expr filter;
@@ -358,20 +342,12 @@ public final class Macro {
     if (filter != null) {
       step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
     }
-    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuExpr);
+    return eh.fold(
+        vars.first, vars.second, target, AccumulatorName, init, condition, step, accuExpr);
   }
 
   static Expr makeTransformMap(ExprHelper eh, Expr target, List<Expr> args) {
-    String v = extractIdent(args.get(0));
-    if (v == null) {
-      Location location = eh.offsetLocation(args.get(0).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
-    String v2 = extractIdent(args.get(1));
-    if (v2 == null) {
-      Location location = eh.offsetLocation(args.get(1).getId());
-      throw new ErrorWithLocation(location, "argument must be a simple name");
-    }
+    IterVars vars = extractIterVars(eh, args);
 
     Expr fn;
     Expr filter;
@@ -387,13 +363,14 @@ public final class Macro {
     Expr accuExpr = eh.ident(AccumulatorName);
     Expr init = eh.newMap(emptyList());
     Expr condition = eh.literalBool(true);
-    Entry transformedEntry = eh.newMapEntry(eh.ident(v), fn);
+    Entry transformedEntry = eh.newMapEntry(eh.ident(vars.first), fn);
     Expr step = eh.newMap(List.of(transformedEntry));
 
     if (filter != null) {
       step = eh.globalCall(Operator.Conditional.id, filter, step, accuExpr);
     }
-    return eh.fold(v, v2, target, AccumulatorName, init, condition, step, accuExpr);
+    return eh.fold(
+        vars.first, vars.second, target, AccumulatorName, init, condition, step, accuExpr);
   }
 
   static Expr makeBind(ExprHelper eh, Expr target, List<Expr> args) {
@@ -411,16 +388,7 @@ public final class Macro {
       throw new ErrorWithLocation(location, "argument must be a simple name");
     }
 
-    Expr accuExpr = eh.ident(AccumulatorName);
-    Expr dynNull = eh.globalCall(Overloads.TypeConvertDyn, eh.literalNull());
-    return eh.fold(
-        v,
-        eh.newList(args.get(1)),
-        AccumulatorName,
-        dynNull,
-        eh.literalBool(true),
-        args.get(2),
-        accuExpr);
+    return makeLocalBinding(eh, v, args.get(1), args.get(2));
   }
 
   static Expr makeBlock(ExprHelper eh, Expr target, List<Expr> args) {
@@ -463,17 +431,19 @@ public final class Macro {
             extractIntegerArgument(eh, args.get(1), "cel.accuVar()")));
   }
 
+  /**
+   * Binds the value to the accumulator of a loop without iterations, like cel-go. Only a use of the
+   * variable passes on an error or unknown value.
+   */
   private static Expr makeLocalBinding(ExprHelper eh, String variable, Expr value, Expr result) {
-    Expr accuExpr = eh.ident(AccumulatorName);
-    Expr dynNull = eh.globalCall(Overloads.TypeConvertDyn, eh.literalNull());
     return eh.fold(
+        UnusedIterVar,
+        eh.newList(),
         variable,
-        eh.newList(value),
-        AccumulatorName,
-        dynNull,
-        eh.literalBool(true),
-        result,
-        accuExpr);
+        value,
+        eh.literalBool(false),
+        eh.ident(variable),
+        result);
   }
 
   private static void validateCelReceiver(ExprHelper eh, Expr target, String macroName) {
@@ -504,6 +474,30 @@ public final class Macro {
 
   private static String indexName(int index) {
     return "@index" + index;
+  }
+
+  private record IterVars(String first, String second) {}
+
+  private static IterVars extractIterVars(ExprHelper eh, List<Expr> args) {
+    String first = extractIterVar(eh, args.get(0));
+    String second = extractIterVar(eh, args.get(1));
+    if (first.equals(second)) {
+      Location location = eh.offsetLocation(args.get(1).getId());
+      throw new ErrorWithLocation(location, "duplicate variable name: " + second);
+    }
+    return new IterVars(first, second);
+  }
+
+  private static String extractIterVar(ExprHelper eh, Expr arg) {
+    String name = extractIdent(arg);
+    if (name == null) {
+      throw new ErrorWithLocation(eh.offsetLocation(arg.getId()), "argument must be a simple name");
+    }
+    if (name.equals(AccumulatorName)) {
+      throw new ErrorWithLocation(
+          eh.offsetLocation(arg.getId()), "iteration variable overwrites accumulator variable");
+    }
+    return name;
   }
 
   static String extractIdent(Expr e) {

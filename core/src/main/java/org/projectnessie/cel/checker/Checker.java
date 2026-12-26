@@ -704,7 +704,11 @@ public final class Checker {
     env = env.enterScope();
     env.add(Decls.newVar(comp.getIterVar(), varType));
     if (!comp.getIterVar2().isEmpty()) {
-      env.add(Decls.newVar(comp.getIterVar2(), var2Type));
+      if (comp.getIterVar2().equals(comp.getIterVar())) {
+        errors.reportError(location(e), "duplicate variable name: %s", comp.getIterVar2());
+      } else {
+        env.add(Decls.newVar(comp.getIterVar2(), var2Type));
+      }
     }
     // Check the variable references in the condition and step.
     check(comp.getLoopConditionBuilder());
