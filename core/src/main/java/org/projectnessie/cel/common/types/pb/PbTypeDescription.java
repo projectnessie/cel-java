@@ -16,6 +16,8 @@
 package org.projectnessie.cel.common.types.pb;
 
 import static org.projectnessie.cel.common.types.Err.anyWithEmptyType;
+import static org.projectnessie.cel.common.types.Err.newErr;
+import static org.projectnessie.cel.common.types.Err.unknownType;
 import static org.projectnessie.cel.common.types.pb.FieldDescription.newFieldDescription;
 
 import com.google.protobuf.Any;
@@ -106,6 +108,8 @@ public final class PbTypeDescription extends Description implements TypeDescript
     return fieldMap.get(name);
   }
 
+  private static final int MAX_ANY_DEPTH = 100;
+
   /**
    * MaybeUnwrap accepts a proto message as input and unwraps it to a primitive CEL type if
    * possible.
@@ -114,44 +118,71 @@ public final class PbTypeDescription extends Description implements TypeDescript
    */
   public Object maybeUnwrap(Db db, Object m) {
     Message msg = (Message) m;
-    try {
-      if (this.reflectType == Any.class) {
-        String realTypeUrl;
-        ByteString realValue;
-        if (msg instanceof DynamicMessage dyn) {
-          Descriptor dynDesc = dyn.getDescriptorForType();
-          FieldDescriptor fTypeUrl = dynDesc.findFieldByName("type_url");
-          FieldDescriptor fValue = dynDesc.findFieldByName("value");
-          realTypeUrl = (String) dyn.getField(fTypeUrl);
-          realValue = (ByteString) dyn.getField(fValue);
-        } else if (msg instanceof Any any) {
-          realTypeUrl = any.getTypeUrl();
-          realValue = any.getValue();
-        } else {
-          return anyWithEmptyType();
-        }
-        String realTypeName = typeNameFromUrl(realTypeUrl);
-        if (realTypeName.isEmpty() || realTypeName.equals(typeName)) {
-          return anyWithEmptyType();
-        }
-        PbTypeDescription realTypeDescriptor = db.describeType(realTypeName);
-        Message realMsg =
-            DynamicMessage.parseFrom(
-                realTypeDescriptor.getDescriptor(), realValue, db.extensionRegistry());
-        return realTypeDescriptor.maybeUnwrap(db, realMsg);
-      }
-
-      if (!(zeroMsg instanceof DynamicMessage)) {
-        if (msg instanceof Any any) {
-          msg = DynamicMessage.parseFrom(getDescriptor(), any.getValue(), db.extensionRegistry());
-        } else if (msg instanceof DynamicMessage dyn && !hasExtensions(msg)) {
-          msg = zeroMsg.getParserForType().parseFrom(dyn.toByteString(), db.extensionRegistry());
-        }
-      }
-    } catch (InvalidProtocolBufferException e) {
-      throw new RuntimeException(e);
+    Object payload = unpackAny(db, msg);
+    if (payload != msg) {
+      return payload instanceof Message payloadMsg ? unwrap(db, payloadMsg) : payload;
     }
-    return unwrap(db, this, msg);
+    if (!(zeroMsg instanceof DynamicMessage)
+        && msg instanceof DynamicMessage dyn
+        && !hasExtensions(msg)) {
+      try {
+        // The message can lack required fields, like any other message from the host.
+        msg =
+            zeroMsg.getParserForType().parsePartialFrom(dyn.toByteString(), db.extensionRegistry());
+      } catch (InvalidProtocolBufferException e) {
+        return newErr(e, "invalid message of type '%s': %s", typeName, e.getMessage());
+      }
+    }
+    return unwrap(db, msg);
+  }
+
+  /**
+   * Returns the message inside of a {@code google.protobuf.Any}, also through several levels, or
+   * the message itself if it is not an {@code Any}. The result is an error if the content is
+   * invalid or has an unknown type.
+   */
+  static Object unpackAny(Db db, Message msg) {
+    for (int depth = 0; isAny(msg); depth++) {
+      if (depth == MAX_ANY_DEPTH) {
+        return newErr("google.protobuf.Any is nested more than %d times", MAX_ANY_DEPTH);
+      }
+      String payloadTypeName = anyPayloadTypeName(msg);
+      if (payloadTypeName.isEmpty()) {
+        return anyWithEmptyType();
+      }
+      PbTypeDescription payloadType = db.describeType(payloadTypeName);
+      if (payloadType == null) {
+        return unknownType(payloadTypeName);
+      }
+      try {
+        msg =
+            DynamicMessage.parseFrom(
+                payloadType.getDescriptor(), anyPayload(msg), db.extensionRegistry());
+      } catch (InvalidProtocolBufferException e) {
+        return newErr(
+            e, "invalid google.protobuf.Any of type '%s': %s", payloadTypeName, e.getMessage());
+      }
+    }
+    return msg;
+  }
+
+  static boolean isAny(Message msg) {
+    return msg instanceof Any
+        || (msg instanceof DynamicMessage
+            && msg.getDescriptorForType().getFullName().equals("google.protobuf.Any"));
+  }
+
+  static String anyPayloadTypeName(Message any) {
+    return typeNameFromUrl(
+        any instanceof Any a
+            ? a.getTypeUrl()
+            : (String) any.getField(any.getDescriptorForType().findFieldByNumber(1)));
+  }
+
+  static ByteString anyPayload(Message any) {
+    return any instanceof Any a
+        ? a.getValue()
+        : (ByteString) any.getField(any.getDescriptorForType().findFieldByNumber(2));
   }
 
   /** Name returns the fully-qualified name of the type. */
@@ -236,18 +267,14 @@ public final class PbTypeDescription extends Description implements TypeDescript
    *
    * <p>Returns the unwrapped value and 'true' if unwrapped, otherwise the input value and 'false'.
    */
-  static Object unwrap(Db db, Description desc, Message msg) {
+  static Object unwrap(Db db, Message msg) {
     Function<Message, Object> conv = MessageToObjectExact.get(msg.getClass());
     if (conv != null) {
       return conv.apply(msg);
     }
 
-    if (msg instanceof Any v) {
-      DynamicMessage dyn = DynamicMessage.newBuilder(v).build();
-      return unwrapDynamic(db, desc, dyn);
-    }
-    if (msg instanceof DynamicMessage) {
-      return unwrapDynamic(db, desc, msg);
+    if (msg instanceof Any || msg instanceof DynamicMessage) {
+      return unwrapDynamic(db, msg);
     }
     if (msg instanceof Value v) {
       return switch (v.getKindCase()) {
@@ -296,18 +323,14 @@ public final class PbTypeDescription extends Description implements TypeDescript
    *
    * <p>Returns the unwrapped value and 'true' if unwrapped, otherwise the input value and 'false'.
    */
-  static Object unwrapDynamic(Db db, Description desc, Message refMsg) {
-    Message msg = refMsg;
-    if (!msg.isInitialized()) {
-      msg = desc.zero();
-    }
+  static Object unwrapDynamic(Db db, Message msg) {
     // In order to ensure that these wrapped types match the expectations of the CEL type system
     // the dynamicpb.Message must be merged with an protobuf instance of the well-known type
     // value.
-    String typeName = refMsg.getDescriptorForType().getFullName();
+    String typeName = msg.getDescriptorForType().getFullName();
     switch (typeName) {
       case "google.protobuf.Any":
-        return unwrapDynamicAny(db, desc, refMsg);
+        return unwrapDynamicAny(db, msg);
       case "google.protobuf.BoolValue":
       case "google.protobuf.BytesValue":
       case "google.protobuf.DoubleValue":
@@ -344,56 +367,28 @@ public final class PbTypeDescription extends Description implements TypeDescript
       case "google.protobuf.Timestamp":
         return asJavaTimestamp(Timestamp.newBuilder().mergeFrom(msg).build());
       case "google.protobuf.Value":
-        Value.Builder unwrapped = Value.newBuilder();
-        unwrapped.mergeFrom(msg);
-        return unwrap(db, desc, Value.newBuilder().mergeFrom(msg).build());
+        return unwrap(db, Value.newBuilder().mergeFrom(msg).build());
     }
     return msg;
   }
 
-  @SuppressWarnings("unchecked")
-  private static Object unwrapDynamicAny(Db db, Description desc, Message refMsg) {
+  private static Object unwrapDynamicAny(Db db, Message refMsg) {
     // Note, Any values require further unwrapping; however, this unwrapping may or may not
     // be to a well-known type. If the unwrapped value is a well-known type it will be further
     // unwrapped before being returned to the caller. Otherwise, the dynamic protobuf object
     // represented by the Any will be returned.
-    DynamicMessage dyn = (DynamicMessage) refMsg;
-    Any any = Any.newBuilder().mergeFrom(dyn).build();
-    String typeUrl = any.getTypeUrl();
-    if (typeUrl.isEmpty()) {
-      return anyWithEmptyType();
-    }
-    String innerTypeName = typeNameFromUrl(typeUrl);
-    PbTypeDescription innerType = db.describeType(innerTypeName);
-    if (innerType == null) {
-      return refMsg;
-    }
-    try {
-      Class<? extends Message> msgClass = (Class<? extends Message>) innerType.reflectType();
-      Message unwrapped = any.unpack(msgClass);
-      return unwrapDynamic(db, desc, unwrapped);
-    } catch (Exception e) {
-      return refMsg;
-    }
+    return unpackAny(db, refMsg) instanceof Message payload ? unwrapDynamic(db, payload) : refMsg;
   }
 
   public static String typeNameFromMessage(Message message) {
-    if (message instanceof DynamicMessage dyn) {
-      Descriptor dynDesc = dyn.getDescriptorForType();
-      if (dynDesc.getFullName().equals("google.protobuf.Any")) {
-        FieldDescriptor f = dynDesc.findFieldByName("type_url");
-        String typeUrl = (String) dyn.getField(f);
-        return typeNameFromUrl(typeUrl);
-      }
-    } else if (message instanceof Any any) {
-      String typeUrl = any.getTypeUrl();
-      return typeNameFromUrl(typeUrl);
+    if (isAny(message)) {
+      return anyPayloadTypeName(message);
     }
     return message.getDescriptorForType().getFullName();
   }
 
   public static String typeNameFromUrl(String typeUrl) {
-    return typeUrl.substring(typeUrl.indexOf('/') + 1);
+    return typeUrl.substring(typeUrl.lastIndexOf('/') + 1);
   }
 
   /**

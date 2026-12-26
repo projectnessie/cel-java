@@ -307,7 +307,7 @@ public final class FieldDescription extends Description {
    * 'false' otherwise.
    */
   public Object maybeUnwrapDynamic(Db db, Message msg) {
-    return unwrapDynamic(db, this, msg);
+    return unwrapDynamic(db, msg);
   }
 
   /** Name returns the CamelCase name of the field within the proto-based struct. */

@@ -23,10 +23,28 @@ import static org.projectnessie.cel.common.types.ListT.newValArrayList;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.Descriptors.FileDescriptor;
+import com.google.protobuf.DoubleValue;
+import com.google.protobuf.Duration;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Empty;
+import com.google.protobuf.FieldMask;
+import com.google.protobuf.Int64Value;
+import com.google.protobuf.ListValue;
 import com.google.protobuf.Message;
+import com.google.protobuf.StringValue;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
+import com.google.protobuf.UInt64Value;
+import com.google.protobuf.Value;
 import dev.cel.expr.conformance.proto2.TestAllTypes;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import dev.cel.expr.conformance.proto2.TestRequired;
@@ -40,6 +58,7 @@ import org.projectnessie.cel.Env;
 import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.Err;
+import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.ref.TypeAdapterSupport;
 import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -56,6 +75,7 @@ class ProtoValuesTest {
         "m.single_uint32_wrapper == 3000000000u && m.single_uint32_wrapper < 4000000000u",
         "m.repeated_uint32_wrapper == [3000000000u]",
         "m.map_string_uint32_wrapper == {'a': 3000000000u}",
+        "m.single_any == 3000000000u",
         "m.single_uint32 == 3000000000u && m.repeated_fixed32 == [4294967295u]",
         "TestAllTypes{single_uint32_wrapper: 4294967295u}.single_uint32_wrapper == 4294967295u",
         "TestAllTypes{single_uint32: 4294967295u}.single_uint32 == 4294967295u",
@@ -137,6 +157,193 @@ class ProtoValuesTest {
         .isEqualTo(Integer.MIN_VALUE);
     assertThatThrownBy(() -> TypeAdapterSupport.valueToInt(intOf(1L << 31)))
         .hasMessageContaining("2147483648");
+  }
+
+  @Test
+  void defaultTypeAdapter() {
+    // It knows only the types of Protobuf itself.
+    for (Message message :
+        List.of(
+            Empty.getDefaultInstance(),
+            Any.pack(FieldMask.getDefaultInstance()),
+            TestAllTypes.getDefaultInstance())) {
+      assertThat(DefaultTypeAdapter.Instance.nativeToValue(message)).isInstanceOf(Err.class);
+    }
+    assertThat(DefaultTypeAdapter.Instance.nativeToValue(Any.pack(Any.pack(Int64Value.of(3)))))
+        .isEqualTo(intOf(3));
+    assertThat(DefaultTypeAdapter.Instance.nativeToValue(Struct.getDefaultInstance()).type())
+        .isSameAs(MapT.MapType);
+  }
+
+  @Test
+  void anyPayloads() {
+    TestAllTypes payload =
+        TestAllTypes.newBuilder().setSingleInt64(7).setSingleString("in").build();
+    Map<Message, String> expected =
+        Map.ofEntries(
+            Map.entry(StringValue.of("hello"), "'hello'"),
+            Map.entry(Int64Value.of(5), "5"),
+            Map.entry(UInt32Value.of(-1), "4294967295u"),
+            Map.entry(UInt64Value.of(-1), "18446744073709551615u"),
+            Map.entry(DoubleValue.of(0), "0.0"),
+            Map.entry(Timestamp.newBuilder().setSeconds(5).build(), "timestamp(5)"),
+            Map.entry(Duration.newBuilder().setSeconds(5).build(), "duration('5s')"),
+            Map.entry(Value.newBuilder().setBoolValue(true).build(), "true"),
+            Map.entry(
+                Struct.newBuilder()
+                    .putFields("k", Value.newBuilder().setNumberValue(1).build())
+                    .build(),
+                "{'k': 1.0}"),
+            Map.entry(
+                ListValue.newBuilder().addValues(Value.newBuilder().setStringValue("q")).build(),
+                "['q']"),
+            Map.entry(payload, "TestAllTypes{single_int64: 7, single_string: 'in'}"),
+            Map.entry(
+                TestAllTypes.NestedMessage.newBuilder().setBb(3).build(),
+                "TestAllTypes.NestedMessage{bb: 3}"));
+    expected.forEach(
+        (message, literal) -> {
+          for (Any any : List.of(Any.pack(message), Any.pack(Any.pack(Any.pack(message))))) {
+            TestAllTypes m =
+                TestAllTypes.newBuilder()
+                    .setSingleAny(any)
+                    .addRepeatedAny(any)
+                    .putMapStringAny("a", any)
+                    .build();
+            assertForAllRepresentations("m.single_any == " + literal, m, True);
+            assertForAllRepresentations("m.repeated_any == [" + literal + "]", m, True);
+            assertForAllRepresentations("m.repeated_any.exists(x, x == " + literal + ")", m, True);
+            assertForAllRepresentations("m.map_string_any['a'] == " + literal, m, True);
+            assertForAllRepresentations("[m][0].single_any == " + literal, m, True);
+            assertForAllRepresentations("type(m.single_any) == type(" + literal + ")", m, True);
+          }
+        });
+    TestAllTypes m = TestAllTypes.newBuilder().setSingleAny(Any.pack(payload)).build();
+    assertForAllRepresentations(
+        "m.single_any.single_int64 == 7 && has(m.single_any.single_int64)"
+            + " && !has(m.single_any.single_int32)",
+        m,
+        True);
+  }
+
+  @Test
+  void anyTypeUrls() {
+    for (String prefix : List.of("", "/", "type.googleapis.com/", "example.com/a/b/")) {
+      Any any =
+          Any.newBuilder()
+              .setTypeUrl(prefix + "google.protobuf.Int64Value")
+              .setValue(Int64Value.of(5).toByteString())
+              .build();
+      TestAllTypes m = TestAllTypes.newBuilder().setSingleAny(any).build();
+      assertForAllRepresentations("m.single_any == 5", m, True);
+    }
+  }
+
+  @Test
+  void invalidAnys() {
+    Any nested = Any.pack(Int64Value.of(1));
+    for (int i = 0; i < 200; i++) {
+      nested = Any.pack(nested);
+    }
+    ByteString invalid = ByteString.copyFrom(new byte[] {(byte) 0xff});
+    for (Any any :
+        List.of(
+            nested,
+            Any.newBuilder().setTypeUrl("x/google.protobuf.Int64Value").setValue(invalid).build(),
+            Any.newBuilder().setTypeUrl("x/" + PACKAGE + ".TestAllTypes").setValue(invalid).build(),
+            Any.newBuilder().setTypeUrl("x/unknown.Type").build(),
+            Any.newBuilder().setTypeUrl("x/").build(),
+            Any.newBuilder().setTypeUrl("x/" + PACKAGE + ".TestRequired").build())) {
+      TestAllTypes m =
+          TestAllTypes.newBuilder()
+              .setSingleAny(any)
+              .addRepeatedAny(any)
+              .putMapStringAny("a", any)
+              .build();
+      for (String expression :
+          List.of(
+              "m.single_any",
+              "m.single_any == 1",
+              "m.repeated_any[0]",
+              "m.repeated_any.exists(x, x == 1)",
+              "m.map_string_any.exists(k, m.map_string_any[k] == 1)",
+              "[m][0].single_any")) {
+        for (TypeRegistry types : List.of(generatedTypes(), descriptorTypes())) {
+          for (Message message : List.of(m, dynamic(m))) {
+            assertThat(eval(types, expression, message))
+                .describedAs(expression)
+                .isInstanceOf(Err.class);
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void missingRequiredFields() throws Exception {
+    // The message is from the host, and has a value for one of two fields.
+    TestRequired partial = TestRequired.newBuilder().buildPartial();
+    DynamicMessage dynamic =
+        DynamicMessage.newBuilder(partial.getDescriptorForType()).buildPartial();
+    for (Message message : List.of(partial, dynamic)) {
+      for (TypeRegistry types : List.of(generatedTypes(), descriptorTypes())) {
+        for (String expression :
+            List.of(
+                "!has(m.required_int32)", "!has([m][0].required_int32)", "m.required_int32 == 0")) {
+          assertThat(eval(types, expression, message)).describedAs(expression).isSameAs(True);
+        }
+      }
+    }
+
+    FileDescriptor file = requiredFile();
+    Descriptor type = file.findMessageTypeByName("Req");
+    DynamicMessage withName =
+        DynamicMessage.newBuilder(type)
+            .setField(type.findFieldByName("name"), "admin")
+            .buildPartial();
+    ProtoTypeRegistry types = ProtoTypeRegistry.newRegistry();
+    types.registerDescriptor(file);
+    for (String expression :
+        List.of(
+            "m.name == 'admin'",
+            "[m][0].name == 'admin'",
+            "dyn(m).name == 'admin'",
+            "[m].exists(x, x.name == 'admin')")) {
+      assertThat(eval(types, expression, withName)).describedAs(expression).isSameAs(True);
+    }
+  }
+
+  private static FileDescriptor requiredFile() throws DescriptorValidationException {
+    return FileDescriptor.buildFrom(
+        FileDescriptorProto.newBuilder()
+            .setName("required.proto")
+            .setPackage("test")
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Req")
+                    .addField(
+                        field(
+                            "id",
+                            1,
+                            FieldDescriptorProto.Label.LABEL_REQUIRED,
+                            FieldDescriptorProto.Type.TYPE_INT32))
+                    .addField(
+                        field(
+                            "name",
+                            2,
+                            FieldDescriptorProto.Label.LABEL_OPTIONAL,
+                            FieldDescriptorProto.Type.TYPE_STRING)))
+            .build(),
+        new FileDescriptor[0]);
+  }
+
+  private static FieldDescriptorProto.Builder field(
+      String name, int number, FieldDescriptorProto.Label label, FieldDescriptorProto.Type type) {
+    return FieldDescriptorProto.newBuilder()
+        .setName(name)
+        .setNumber(number)
+        .setLabel(label)
+        .setType(type);
   }
 
   private static TypeRegistry generatedTypes() {

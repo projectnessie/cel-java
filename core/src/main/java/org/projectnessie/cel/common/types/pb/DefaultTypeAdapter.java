@@ -15,11 +15,10 @@
  */
 package org.projectnessie.cel.common.types.pb;
 
-import static org.projectnessie.cel.common.types.Err.anyWithEmptyType;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.unknownType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
-import static org.projectnessie.cel.common.types.pb.PbTypeDescription.typeNameFromMessage;
+import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unpackAny;
 import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.maybeNativeToValue;
 
 import com.google.api.expr.v1alpha1.Value;
@@ -104,20 +103,25 @@ public final class DefaultTypeAdapter implements StandardScalarTypeAdapter {
       return (Val) value;
     }
     if (value instanceof Message msg) {
-      String typeName = typeNameFromMessage(msg);
-      if (typeName.isEmpty()) {
-        return anyWithEmptyType();
-      }
-      PbTypeDescription type = db.describeType(typeName);
-      if (type == null) {
-        return unknownType(typeName);
-      }
-      value = type.maybeUnwrap(db, msg);
-      if (value instanceof Message) {
-        value = type.maybeUnwrap(db, value);
+      value = unpackAny(db, msg);
+      if (value instanceof Message payload) {
+        String typeName = payload.getDescriptorForType().getFullName();
+        PbTypeDescription type = db.describeType(typeName);
+        if (type == null) {
+          return unknownType(typeName);
+        }
+        value = type.maybeUnwrap(db, payload);
+        if (value instanceof Message) {
+          v = maybeNativeToValue(a, value);
+          return v != null ? v : unsupportedConversion(value);
+        }
       }
       return a.nativeToValue(value);
     }
+    return unsupportedConversion(value);
+  }
+
+  private static Val unsupportedConversion(Object value) {
     return newErr("unsupported conversion from '%s' to value", value.getClass());
   }
 

@@ -20,7 +20,6 @@ import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.BytesT.BytesType;
 import static org.projectnessie.cel.common.types.DoubleT.DoubleType;
 import static org.projectnessie.cel.common.types.DurationT.DurationType;
-import static org.projectnessie.cel.common.types.Err.anyWithEmptyType;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchField;
 import static org.projectnessie.cel.common.types.Err.rangeError;
@@ -44,6 +43,8 @@ import static org.projectnessie.cel.common.types.pb.Db.newDb;
 import static org.projectnessie.cel.common.types.pb.DefaultTypeAdapter.maybeUnwrapValue;
 import static org.projectnessie.cel.common.types.pb.PbObjectT.newObject;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.typeNameFromMessage;
+import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unpackAny;
+import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unwrap;
 import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.maybeNativeToValue;
 
 import com.google.api.expr.v1alpha1.Type;
@@ -691,15 +692,20 @@ public final class ProtoTypeRegistry
   @Override
   public Val nativeToValue(Object value) {
     if (value instanceof Message v) {
-      String typeName = typeNameFromMessage(v);
-      if (typeName.isEmpty()) {
-        return anyWithEmptyType();
+      Object payload = unpackAny(pbdb, v);
+      if (!(payload instanceof Message)) {
+        return (Val) payload;
       }
+      v = (Message) payload;
+      String typeName = v.getDescriptorForType().getFullName();
       PbTypeDescription td = pbdb.describeType(typeName);
       if (td == null) {
         return unknownType(typeName);
       }
-      Object unwrapped = td.maybeUnwrap(pbdb, v);
+      Object unwrapped = v == value ? td.maybeUnwrap(pbdb, v) : unwrap(pbdb, v);
+      if (unwrapped instanceof Val val) {
+        return val;
+      }
       if (unwrapped != null) {
         Object further = maybeUnwrapValue(unwrapped);
         if (further != unwrapped) {
