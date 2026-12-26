@@ -210,8 +210,8 @@ public final class CheckerEnv {
           Decls.newFunctionType(existing.getResultType(), existing.getParamsList());
       Type existingErased = substitute(emptyMappings, existingFunction, true);
       boolean overlap =
-          isAssignable(emptyMappings, overloadErased, existingErased) != null
-              || isAssignable(emptyMappings, existingErased, overloadErased) != null;
+          isAssignable(emptyMappings, overloadErased, existingErased)
+              || isAssignable(emptyMappings, existingErased, overloadErased);
       if (overlap) {
         errMsgs.add(
             overlappingOverloadError(

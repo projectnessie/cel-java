@@ -282,6 +282,7 @@ public final class Types {
 
   /** internalIsAssignable returns true if t1 is assignable to t2. */
   static boolean internalIsAssignable(Mapping m, Type t1, Type t2) {
+    m.step();
     // A type is always assignable to itself.
     // Early terminate the call to avoid cases of infinite recursion.
     if (t1.equals(t2)) {
@@ -433,22 +434,14 @@ public final class Types {
     };
   }
 
-  /** isAssignable returns an updated type substitution mapping if t1 is assignable to t2. */
-  static Mapping isAssignable(Mapping m, Type t1, Type t2) {
-    Mapping mCopy = m.copy();
-    if (internalIsAssignable(mCopy, t1, t2)) {
-      return mCopy;
-    }
-    return null;
+  /** Tests whether t1 is assignable to t2, and updates the type substitution mapping if it is. */
+  static boolean isAssignable(Mapping m, Type t1, Type t2) {
+    return m.attempt(() -> internalIsAssignable(m, t1, t2));
   }
 
-  /** isAssignableList returns an updated type substitution mapping if l1 is assignable to l2. */
-  static Mapping isAssignableList(Mapping m, List<Type> l1, List<Type> l2) {
-    Mapping mCopy = m.copy();
-    if (internalIsAssignableList(mCopy, l1, l2)) {
-      return mCopy;
-    }
-    return null;
+  /** Tests whether l1 is assignable to l2, and updates the type substitution mapping if it is. */
+  static boolean isAssignableList(Mapping m, List<Type> l1, List<Type> l2) {
+    return m.attempt(() -> internalIsAssignableList(m, l1, l2));
   }
 
   /** kindOf returns the kind of the type as defined in the checked.proto. */
@@ -506,6 +499,7 @@ public final class Types {
    * "occurs check".
    */
   static boolean notReferencedIn(Mapping m, Type t, Type withinType) {
+    m.step();
     if (t.equals(withinType)) {
       return false;
     }
@@ -547,53 +541,72 @@ public final class Types {
 
   /**
    * substitute replaces all direct and indirect occurrences of bound type parameters. Unbound type
-   * parameters are replaced by DYN if typeParamToDyn is true.
+   * parameters are replaced by DYN if typeParamToDyn is true. Returns the same instance if there is
+   * nothing to replace.
    */
   static Type substitute(Mapping m, Type t, boolean typeParamToDyn) {
-    Type tSub = m.find(t);
-    if (tSub != null) {
-      return substitute(m, tSub, typeParamToDyn);
-    }
-    Kind kind = kindOf(t);
-    if (typeParamToDyn && kind == Kind.kindTypeParam) {
-      return Decls.Dyn;
-    }
-    switch (kind) {
-      case kindAbstract:
-        // TODO: implement!
-        AbstractType at = t.getAbstractType();
-        List<Type> params = new ArrayList<>(at.getParameterTypesCount());
-        for (Type p : at.getParameterTypesList()) {
-          params.add(substitute(m, p, typeParamToDyn));
+    m.startSubstitution();
+    return internalSubstitute(m, t, typeParamToDyn);
+  }
+
+  private static Type internalSubstitute(Mapping m, Type t, boolean typeParamToDyn) {
+    m.step();
+    switch (kindOf(t)) {
+      case kindTypeParam:
+        Type tSub = m.find(t);
+        if (tSub != null) {
+          return internalSubstitute(m, tSub, typeParamToDyn);
         }
-        return Decls.newAbstractType(at.getName(), params);
+        return typeParamToDyn ? Decls.Dyn : t;
+      case kindAbstract:
+        AbstractType at = t.getAbstractType();
+        List<Type> params = internalSubstituteList(m, at.getParameterTypesList(), typeParamToDyn);
+        return params == at.getParameterTypesList()
+            ? t
+            : Decls.newAbstractType(at.getName(), params);
       case kindFunction:
         FunctionType fn = t.getFunction();
-        Type rt = substitute(m, fn.getResultType(), typeParamToDyn);
-        List<Type> args = new ArrayList<>(fn.getArgTypesCount());
-        for (Type a : fn.getArgTypesList()) {
-          args.add(substitute(m, a, typeParamToDyn));
-        }
-        return Decls.newFunctionType(rt, args);
+        Type result = internalSubstitute(m, fn.getResultType(), typeParamToDyn);
+        List<Type> args = internalSubstituteList(m, fn.getArgTypesList(), typeParamToDyn);
+        return result == fn.getResultType() && args == fn.getArgTypesList()
+            ? t
+            : Decls.newFunctionType(result, args);
       case kindList:
-        return Decls.newListType(substitute(m, t.getListType().getElemType(), typeParamToDyn));
+        Type elem = t.getListType().getElemType();
+        Type newElem = internalSubstitute(m, elem, typeParamToDyn);
+        return newElem == elem ? t : Decls.newListType(newElem);
       case kindMap:
         MapType mt = t.getMapType();
-        return Decls.newMapType(
-            substitute(m, mt.getKeyType(), typeParamToDyn),
-            substitute(m, mt.getValueType(), typeParamToDyn));
+        Type key = internalSubstitute(m, mt.getKeyType(), typeParamToDyn);
+        Type value = internalSubstitute(m, mt.getValueType(), typeParamToDyn);
+        return key == mt.getKeyType() && value == mt.getValueType()
+            ? t
+            : Decls.newMapType(key, value);
       case kindType:
-        if (t.getType() != Type.getDefaultInstance()) {
-          return Decls.newTypeType(substitute(m, t.getType(), typeParamToDyn));
+        if (t.getType().equals(Type.getDefaultInstance())) {
+          return t;
         }
-        return t;
+        Type type = internalSubstitute(m, t.getType(), typeParamToDyn);
+        return type == t.getType() ? t : Decls.newTypeType(type);
       default:
         return t;
     }
   }
 
-  static String typeKey(Type t) {
-    return formatCheckedType(t);
+  private static List<Type> internalSubstituteList(
+      Mapping m, List<Type> types, boolean typeParamToDyn) {
+    List<Type> result = null;
+    for (int i = 0; i < types.size(); i++) {
+      Type type = types.get(i);
+      Type newType = internalSubstitute(m, type, typeParamToDyn);
+      if (newType != type && result == null) {
+        result = new ArrayList<>(types);
+      }
+      if (result != null) {
+        result.set(i, newType);
+      }
+    }
+    return result == null ? types : result;
   }
 
   /**
