@@ -96,6 +96,18 @@ public final class Scopes {
   }
 
   /**
+   * Returns the nearest matching variable of an enclosing comprehension, or {@code null} when
+   * absent. All scopes but the root scope belong to comprehensions.
+   */
+  Decl findLocalIdent(String name) {
+    if (parent == null) {
+      return null;
+    }
+    Decl ident = scopes.idents.get(name);
+    return ident != null ? ident : parent.findLocalIdent(name);
+  }
+
+  /**
    * AddFunction adds the function Decl to the current scope. Note: Any previous entry for a
    * function in the current scope with the same name is overwritten.
    */

@@ -189,6 +189,44 @@ public class CELTest {
         .isSameAs(True);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        // The variables `acme.x`, `x.y`, and `acme.m.y` exist, too.
+        "[1].map(x, [2].map(i, x)) == [[1]]",
+        "[1].exists(x, [2].exists(i, x == 1))",
+        "[1].map(x, [2].map(i, [3].map(j, x + i + j))) == [[[6]]]",
+        "[1].map(x, [2].map(x, [3].map(i, x))) == [[[2]]]",
+        "[{'y': 1}].map(x, [2].map(i, x.y)) == [[1]]",
+        "[{'y': 1}].exists(x, [2].exists(i, has(x.y)))",
+        "[{'y': {'z': 1}}].map(m, [2].map(i, m.y.z)) == [[1]]",
+        // No variable name continues after an index that isn't a string.
+        "[[{'y': 1}]].map(x, x[0].y) == [1]",
+        "[[{'y': 1}]].map(x, [0].map(i, x[i].y)) == [[1]]",
+        "[1].map(i, x) == ['acme.x']",
+        "[1].map(i, [2].map(j, x)) == [['acme.x']]",
+        "[1].map(x, [2].map(i, .acme.x)) == [['acme.x']]",
+        "[1].map(x, [2].map(i, .x.y)) == [['x.y']]",
+        "[1].map(i, [2].map(j, m.y)) == [['acme.m.y']]"
+      })
+  void variablesOfOuterLoopsShadowDeclaredNames(String expression) {
+    Env env =
+        newEnv(
+            container("acme"),
+            declarations(
+                Decls.newVar("acme.x", Decls.String),
+                Decls.newVar("acme.m.y", Decls.String),
+                Decls.newVar("x.y", Decls.String)));
+    Map<Object, Object> input = mapOf("acme.x", "acme.x", "acme.m.y", "acme.m.y", "x.y", "x.y");
+
+    AstIssuesTuple checked = env.compile(expression);
+    assertThat(checked.hasIssues()).describedAs("%s", checked.getIssues()).isFalse();
+    assertThat(env.program(checked.getAst()).eval(input).getVal()).isSameAs(True);
+
+    Ast unchecked = env.parse(expression).getAst();
+    assertThat(env.program(unchecked).eval(input).getVal()).isSameAs(True);
+  }
+
   @Test
   void blockMacrosIntroduceSequentialLocalVariables() {
     Env env = newEnv(macros(Macro.TestOnlyBlockMacros));

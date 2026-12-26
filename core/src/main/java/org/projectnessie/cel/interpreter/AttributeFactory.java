@@ -481,10 +481,12 @@ record AbsoluteAttribute(
   }
 
   Object tryResolveCurrentVar(Activation vars) {
-    if (vars instanceof VarActivation var && (namespaceNames.length > 1 || !qualifiers.isEmpty())) {
+    if (namespaceNames.length > 1 || !qualifiers.isEmpty()) {
       String localName = namespaceNames[namespaceNames.length - 1];
-      if (localName.equals(var.name)) {
-        return resolveQualifiers(vars, var.val);
+      for (Activation scope = vars; scope instanceof VarActivation var; scope = var.parent) {
+        if (localName.equals(var.name)) {
+          return resolveQualifiers(vars, var.val);
+        }
       }
     }
     return null;
@@ -666,7 +668,7 @@ record MaybeAttribute(
         isStr = true;
       }
     }
-    String[] augmentedNames = new String[0];
+    String[] augmentedNames = null;
     // First add the qualifier to all existing attributes in the oneof.
     for (NamespacedAttribute attr : attrs) {
       if (isStr && attr.qualifiers().isEmpty()) {
@@ -679,10 +681,9 @@ record MaybeAttribute(
       }
       attr.addQualifier(qual);
     }
-    // Next, ensure the most specific variable / type reference is searched first.
-    if (attrs.isEmpty()) {
-      attrs.add(fac.absoluteAttribute(qual.id(), augmentedNames));
-    } else {
+    // Next, ensure the most specific variable / type reference is searched first. No variable name
+    // continues after a qualifier that isn't a string.
+    if (augmentedNames != null) {
       attrs.add(0, fac.absoluteAttribute(qual.id(), augmentedNames));
     }
     return this;

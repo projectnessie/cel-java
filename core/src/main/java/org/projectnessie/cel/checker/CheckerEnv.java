@@ -119,11 +119,10 @@ public final class CheckerEnv {
    * such identifier is found in the Env.
    */
   public Decl lookupIdent(String name) {
-    if (!name.startsWith(".") && hasLocalIdent(name)) {
-      Decl ident = declarations.findIdentInScope(name);
-      if (ident != null) {
-        return ident;
-      }
+    // Variables of comprehensions take precedence over the names of the container.
+    Decl local = declarations.findLocalIdent(name);
+    if (local != null) {
+      return local;
     }
     for (String candidate : container.resolveCandidateNames(name)) {
       Decl ident = declarations.findIdent(candidate);
@@ -169,7 +168,7 @@ public final class CheckerEnv {
   }
 
   boolean hasLocalIdent(String name) {
-    return declarations.hasParent() && declarations.findIdentInScope(name) != null;
+    return declarations.findLocalIdent(name) != null;
   }
 
   /**
