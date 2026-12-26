@@ -32,6 +32,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.EnvOption;
+import org.projectnessie.cel.EvalBudget;
 import org.projectnessie.cel.Library;
 import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.ProgramOption;
@@ -42,6 +43,7 @@ import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
 import org.projectnessie.cel.common.types.ref.TypeRegistry;
+import org.projectnessie.cel.interpreter.ActivationFunction;
 import org.projectnessie.cel.interpreter.functions.Overload;
 import org.projectnessie.cel.toolstests.Dummy;
 
@@ -74,6 +76,25 @@ class ScriptCompilerTest {
         .isInstanceOf(OperationAbortedException.class)
         .isNotInstanceOf(ScriptException.class);
     assertThatThrownBy(compilation::compile).isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void budgetCoversEvaluationAndConversionOfManyExecutions() throws Exception {
+    ScriptCompiler compiler =
+        ScriptCompiler.newBuilder().withDeclarations(Decls.newVar("x", Decls.Int)).build();
+    Script script = compiler.compile("10 / x");
+    EvalBudget budget = EvalBudget.of(ResourceLimits.unlimited());
+    try (EvalBudget.Scope scope = budget.open()) {
+      assertThat(script.execute(Integer.class, Map.of("x", 2), scope)).isEqualTo(5);
+      assertThatThrownBy(() -> script.execute(Integer.class, Map.of("x", 0), scope))
+          .isInstanceOf(ScriptExecutionException.class);
+      ActivationFunction variables = name -> name.equals("x") ? 5L : ActivationFunction.ABSENT;
+      assertThat(script.executeWithActivation(Integer.class, variables, scope)).isEqualTo(2);
+
+      budget.cancel();
+      assertThatThrownBy(() -> script.execute(Integer.class, Map.of("x", 1), scope))
+          .isInstanceOf(OperationAbortedException.class);
+    }
   }
 
   @Test

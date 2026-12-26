@@ -18,18 +18,22 @@ package org.projectnessie.cel;
 import java.util.Objects;
 import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.internal.ControlledOperation;
+import org.projectnessie.cel.internal.OperationBudget;
 import org.projectnessie.cel.internal.OperationScope;
 
 final class ProgramControls {
   private ProgramControls() {}
 
+  static Program.EvalResult evaluate(Program program, Object vars, EvalBudget.Scope scope) {
+    var budgetScope = OperationBudget.scope(scope);
+    var controllable = controllable(program);
+    return budgetScope.execute(() -> controllable.evalControlled(vars, budgetScope.controller()));
+  }
+
   static CancelableEval newEvaluation(Program program, Object vars, ResourceLimits limits) {
     Objects.requireNonNull(program, "program");
     Objects.requireNonNull(limits, "limits");
-    if (!(program instanceof ControllableProgram controllable)) {
-      throw new UnsupportedOperationException(
-          "controlled evaluation is not implemented by " + program.getClass().getName());
-    }
+    var controllable = controllable(program);
     var controller = OperationScope.handleController(limits);
     var operation =
         new ControlledOperation<>(
@@ -45,5 +49,13 @@ final class ProgramControls {
         operation.cancel();
       }
     };
+  }
+
+  private static ControllableProgram controllable(Program program) {
+    if (program instanceof ControllableProgram controllable) {
+      return controllable;
+    }
+    throw new UnsupportedOperationException(
+        "controlled evaluation is not implemented by " + program.getClass().getName());
   }
 }

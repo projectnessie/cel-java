@@ -106,7 +106,7 @@ final class Prog implements Program, Coster, ControllableProgram {
       }
 
       if (controller != null) {
-        // The enclosing controlled operation polls the limits when this evaluation completes.
+        // The caller checks the limits when this evaluation completes.
         vars = ActivationControls.controlled(vars, controller);
       }
       v = interpretable.eval(vars);

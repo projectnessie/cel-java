@@ -101,6 +101,60 @@ custom function that evaluates a sub-program, is nested in that operation. It ha
 and cancelling it or running it on another thread does not affect the enclosing operation. It also
 aborts when the enclosing operation is cancelled or exceeds its elapsed-time limit.
 
+## One budget for many evaluations
+
+Separate limits for each evaluation cost far more than a short expression itself. When many short
+evaluations belong together, for example all rows of an aggregate, share one `EvalBudget`. It bounds
+their total consumption:
+
+```java
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EnvOption;
+import org.projectnessie.cel.EvalBudget;
+import org.projectnessie.cel.ResourceLimits;
+import org.projectnessie.cel.checker.Decls;
+
+var env = Env.newEnv(EnvOption.declarations(Decls.newVar("v", Decls.Int)));
+var program = env.program(env.compile("v * 2 + 1").getAst());
+var limits =
+    ResourceLimits.newBuilder()
+        .elapsedTimeLimit(Duration.ofSeconds(1))
+        .allocatedBytesLimit(64 * 1024 * 1024)
+        .build();
+var batches = List.of(List.of(1L, 2L), List.of(3L, 4L));
+
+var budget = EvalBudget.of(limits);
+long sum = 0;
+for (var batch : batches) {
+  try (var scope = budget.open()) {
+    for (var value : batch) {
+      sum += program.eval(Map.of("v", value), scope).getVal().intValue();
+    }
+  }
+}
+```
+
+A scope binds the budget to the current thread. Only one scope of a budget can be open at a time,
+but the next one may be opened on another thread. Use a separate budget for each worker that
+evaluates in parallel.
+
+Consumption adds up over all scopes. Everything the thread does while a scope is open counts,
+including the application's own work between evaluations; time between scopes does not. The AST
+limits do not apply to evaluation.
+
+The budget ends when an evaluation throws `OperationAbortedException`, or when closing a scope
+does so because the limits were exceeded unnoticed. All further use then throws an exception with
+the same reason. Ordinary CEL errors do not end a budget. Always use a scope in a
+try-with-resources statement, so that the final check cannot be missed. `EvalBudget.check()` is
+optional and tells whether the budget has ended, for example before the next batch is prepared.
+
+Another thread may call `EvalBudget.cancel()`. It applies to the open scope and to all later ones.
+`Script` has matching `execute(...)` and `executeWithActivation(...)` overloads that take a scope
+and also charge the result conversion.
+
 ## Cancellation and interruption
 
 Another thread may call a handle's `cancel()` method. It is thread-safe and idempotent, sets a

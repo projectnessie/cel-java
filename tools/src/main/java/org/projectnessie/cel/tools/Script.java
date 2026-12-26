@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EvalBudget;
 import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.Program;
 import org.projectnessie.cel.Program.EvalResult;
@@ -29,6 +30,7 @@ import org.projectnessie.cel.ResourceLimits;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.internal.CheckedControlledOperation;
+import org.projectnessie.cel.internal.OperationBudget;
 import org.projectnessie.cel.internal.OperationScope;
 import org.projectnessie.cel.interpreter.ActivationFunction;
 
@@ -193,12 +195,72 @@ public final class Script {
     return evaluate(resultType, arguments);
   }
 
+  /**
+   * Evaluates this script using variables from a Java map within a budget that is shared with other
+   * evaluations.
+   *
+   * <p>Evaluation and result conversion both count against the budget.
+   *
+   * @param resultType requested Java result class, or {@link Val} to skip native conversion
+   * @param arguments variable names and their Java values
+   * @param scope open scope of an {@link EvalBudget}
+   * @param <T> requested result type
+   * @return the evaluated and converted result
+   * @throws NullPointerException if an argument is {@code null}
+   * @throws ScriptExecutionException if CEL evaluation produces an error or produces an unknown
+   *     value that cannot be returned as {@code resultType}
+   * @throws org.projectnessie.cel.OperationAbortedException if a control outcome is observed or the
+   *     budget has ended
+   * @throws IllegalStateException if the scope is closed or belongs to another thread
+   */
+  public <T> T execute(Class<T> resultType, Map<String, Object> arguments, EvalBudget.Scope scope)
+      throws ScriptException {
+    return evaluate(resultType, arguments, scope);
+  }
+
+  /**
+   * Evaluates this script using a caller-defined variable resolver within a budget that is shared
+   * with other evaluations.
+   *
+   * <p>Evaluation and result conversion both count against the budget.
+   *
+   * @param resultType requested Java result class, or {@link Val} to skip native conversion
+   * @param arguments variable resolver
+   * @param scope open scope of an {@link EvalBudget}
+   * @param <T> requested result type
+   * @return the evaluated and converted result
+   * @throws NullPointerException if an argument is {@code null}
+   * @throws ScriptExecutionException if CEL evaluation produces an error or produces an unknown
+   *     value that cannot be returned as {@code resultType}
+   * @throws org.projectnessie.cel.OperationAbortedException if a control outcome is observed or the
+   *     budget has ended
+   * @throws IllegalStateException if the scope is closed or belongs to another thread
+   */
+  public <T> T executeWithActivation(
+      Class<T> resultType, ActivationFunction arguments, EvalBudget.Scope scope)
+      throws ScriptException {
+    return evaluate(resultType, arguments, scope);
+  }
+
   @SuppressWarnings("unchecked")
   private <T> T evaluate(Class<T> resultType, Object arguments) throws ScriptExecutionException {
     Objects.requireNonNull(resultType, "resultType missing");
     Objects.requireNonNull(arguments, "arguments missing");
 
     return convert(resultType, prg.eval(arguments));
+  }
+
+  private <T> T evaluate(Class<T> resultType, Object arguments, EvalBudget.Scope scope)
+      throws ScriptException {
+    Objects.requireNonNull(resultType, "resultType missing");
+    Objects.requireNonNull(arguments, "arguments missing");
+    var budgetScope = OperationBudget.scope(scope);
+    return budgetScope.<T, ScriptException>execute(
+        () -> {
+          var evalResult = prg.eval(arguments, scope);
+          budgetScope.controller().checkpoint(Phase.RESULT_CONVERSION);
+          return convert(resultType, evalResult);
+        });
   }
 
   private <T> CancelableScriptExecution<T> newControlledExecution(

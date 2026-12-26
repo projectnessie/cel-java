@@ -56,7 +56,9 @@ public final class OperationScope implements AutoCloseable {
    */
   public static OperationController handleController(ResourceLimits limits) {
     var join = JOIN.get();
-    JOIN.remove();
+    if (join != null) {
+      JOIN.remove();
+    }
     var active = CURRENT.get();
     if (join != null && join == active && join.limits().equals(limits)) {
       return join;
@@ -83,10 +85,8 @@ public final class OperationScope implements AutoCloseable {
 
   @Override
   public void close() {
-    if (previous == null) {
-      CURRENT.remove();
-    } else {
-      CURRENT.set(previous);
-    }
+    // Reading CURRENT leaves an empty entry on every thread anyway, so removing it would only make
+    // each evaluation recreate it.
+    CURRENT.set(previous);
   }
 }

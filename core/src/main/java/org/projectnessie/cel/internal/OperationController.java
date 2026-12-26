@@ -137,6 +137,11 @@ public final class OperationController {
 
   /** Starts measurement on the current thread. */
   public void begin(Phase initialPhase) {
+    begin(initialPhase, OperationUsage.NONE);
+  }
+
+  /** Starts measurement on the current thread, continuing from earlier consumption. */
+  public void begin(Phase initialPhase, OperationUsage earlier) {
     if (!controlled) {
       return;
     }
@@ -144,16 +149,19 @@ public final class OperationController {
     threadId = Thread.currentThread().getId();
     checkCancellation();
     if (elapsedTimeLimit >= 0) {
-      elapsedStart = clock.nanoTime();
+      elapsedStart = clock.nanoTime() - earlier.elapsedNanos();
     }
     if (cpuTimeLimit >= 0 || allocatedBytesLimit >= 0) {
       meter = meterFactory.apply(limits, phase);
       if (cpuTimeLimit >= 0) {
-        cpuStart = reading(meter.cpuTimeNanos(threadId), Resource.THREAD_CPU_TIME);
+        cpuStart =
+            reading(meter.cpuTimeNanos(threadId), Resource.THREAD_CPU_TIME) - earlier.cpuNanos();
         lastCpuRead = clock.nanoTime();
       }
       if (allocatedBytesLimit >= 0) {
-        allocatedStart = reading(meter.allocatedBytes(threadId), Resource.THREAD_ALLOCATED_BYTES);
+        allocatedStart =
+            reading(meter.allocatedBytes(threadId), Resource.THREAD_ALLOCATED_BYTES)
+                - earlier.allocatedBytes();
       }
     }
   }
@@ -224,6 +232,23 @@ public final class OperationController {
     poll(bytes);
   }
 
+  /** Reads the consumption so far, including the earlier consumption it continued from. */
+  public OperationUsage usage() {
+    assertThread();
+    return new OperationUsage(
+        elapsedTimeLimit >= 0 ? clock.nanoTime() - elapsedStart : 0L,
+        cpuTimeLimit >= 0 ? cpuUsage() : 0L,
+        allocatedBytesLimit >= 0 ? allocationUsage() : 0L);
+  }
+
+  /** Checks cancellation and all limits against the final consumption of this operation. */
+  public void checkCompleted(OperationUsage usage) {
+    checkCancellation();
+    checkElapsedTime(usage.elapsedNanos());
+    checkCpuTime(usage.cpuNanos());
+    checkAllocatedBytes(usage.allocatedBytes());
+  }
+
   /** Returns the immutable limits associated with this operation. */
   public ResourceLimits limits() {
     return limits;
@@ -267,33 +292,47 @@ public final class OperationController {
       pollTime(clock.nanoTime());
     }
     if (allocatedBytesLimit >= 0) {
-      var current = reading(meter.allocatedBytes(threadId), Resource.THREAD_ALLOCATED_BYTES);
-      var observed =
-          delta(current, allocatedStart, Resource.THREAD_ALLOCATED_BYTES) + upcomingBytes;
-      if (observed > allocatedBytesLimit) {
-        throw limit(
-            Reason.ALLOCATED_BYTES_LIMIT,
-            Resource.THREAD_ALLOCATED_BYTES,
-            allocatedBytesLimit,
-            observed);
-      }
+      checkAllocatedBytes(allocationUsage() + upcomingBytes);
     }
   }
 
   private void pollTime(long now) {
-    if (elapsedTimeLimit >= 0) {
-      var observed = now - elapsedStart;
-      if (observed > elapsedTimeLimit) {
-        throw limit(Reason.ELAPSED_TIME_LIMIT, Resource.ELAPSED_TIME, elapsedTimeLimit, observed);
-      }
-    }
+    checkElapsedTime(now - elapsedStart);
     if (cpuTimeLimit >= 0 && now - lastCpuRead >= CPU_INTERVAL_NANOS) {
       lastCpuRead = now;
-      var current = reading(meter.cpuTimeNanos(threadId), Resource.THREAD_CPU_TIME);
-      var observed = delta(current, cpuStart, Resource.THREAD_CPU_TIME);
-      if (observed > cpuTimeLimit) {
-        throw limit(Reason.CPU_TIME_LIMIT, Resource.THREAD_CPU_TIME, cpuTimeLimit, observed);
-      }
+      checkCpuTime(cpuUsage());
+    }
+  }
+
+  private long cpuUsage() {
+    var current = reading(meter.cpuTimeNanos(threadId), Resource.THREAD_CPU_TIME);
+    return delta(current, cpuStart, Resource.THREAD_CPU_TIME);
+  }
+
+  private long allocationUsage() {
+    var current = reading(meter.allocatedBytes(threadId), Resource.THREAD_ALLOCATED_BYTES);
+    return delta(current, allocatedStart, Resource.THREAD_ALLOCATED_BYTES);
+  }
+
+  private void checkElapsedTime(long observed) {
+    if (elapsedTimeLimit >= 0 && observed > elapsedTimeLimit) {
+      throw limit(Reason.ELAPSED_TIME_LIMIT, Resource.ELAPSED_TIME, elapsedTimeLimit, observed);
+    }
+  }
+
+  private void checkCpuTime(long observed) {
+    if (cpuTimeLimit >= 0 && observed > cpuTimeLimit) {
+      throw limit(Reason.CPU_TIME_LIMIT, Resource.THREAD_CPU_TIME, cpuTimeLimit, observed);
+    }
+  }
+
+  private void checkAllocatedBytes(long observed) {
+    if (allocatedBytesLimit >= 0 && observed > allocatedBytesLimit) {
+      throw limit(
+          Reason.ALLOCATED_BYTES_LIMIT,
+          Resource.THREAD_ALLOCATED_BYTES,
+          allocatedBytesLimit,
+          observed);
     }
   }
 
@@ -310,7 +349,7 @@ public final class OperationController {
     }
   }
 
-  private void assertThread() {
+  void assertThread() {
     if (Thread.currentThread().getId() != threadId) {
       throw new IllegalStateException("controlled CEL operation checkpoint changed threads");
     }
