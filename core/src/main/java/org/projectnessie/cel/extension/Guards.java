@@ -15,14 +15,20 @@
  */
 package org.projectnessie.cel.extension;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
+import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.StringT;
+import org.projectnessie.cel.common.types.Util;
+import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.interpreter.functions.BinaryOp;
 import org.projectnessie.cel.interpreter.functions.FunctionOp;
 import org.projectnessie.cel.interpreter.functions.QuaternaryOp;
@@ -215,27 +221,36 @@ public final class Guards {
   }
 
   public static UnaryOp callInStrArrayOutStr(Function<String[], String> func) {
-    return val -> {
-      try {
-        Object[] objects = (Object[]) val.value();
-        return StringT.stringOf(func.apply(Arrays.copyOf(objects, objects.length, String[].class)));
-      } catch (RuntimeException e) {
-        return Err.newErr(e, "%s", e.getMessage());
-      }
-    };
+    return val -> withStrings(val, func);
   }
 
   public static BinaryOp callInStrArrayStrOutStr(BiFunction<String[], String, String> func) {
-    return (lhs, rhs) -> {
-      try {
-        Object[] objects = (Object[]) lhs.value();
-        return StringT.stringOf(
-            func.apply(
-                Arrays.copyOf(objects, objects.length, String[].class), ((String) rhs.value())));
-      } catch (RuntimeException e) {
-        return Err.newErr(e, "%s", e.getMessage());
+    return (lhs, rhs) -> withStrings(lhs, strings -> func.apply(strings, (String) rhs.value()));
+  }
+
+  /**
+   * Calls a function with the elements of a list of strings. An element that is an error or unknown
+   * is the result.
+   */
+  private static Val withStrings(Val list, Function<String[], String> func) {
+    try {
+      // Val.value() returns an array for some lists and a java.util.List for others.
+      List<String> strings = new ArrayList<>();
+      IteratorT elements = ((Lister) list).iterator();
+      while (elements.hasNext() == BoolT.True) {
+        Val element = elements.next();
+        if (Util.isUnknownOrError(element)) {
+          return element;
+        }
+        if (!(element instanceof StringT)) {
+          return Err.newTypeConversionError(element.type(), StringT.StringType);
+        }
+        strings.add((String) element.value());
       }
-    };
+      return StringT.stringOf(func.apply(strings.toArray(new String[0])));
+    } catch (RuntimeException e) {
+      return Err.newErr(e, "%s", e.getMessage());
+    }
   }
 
   private static int getIntValue(IntT value) {

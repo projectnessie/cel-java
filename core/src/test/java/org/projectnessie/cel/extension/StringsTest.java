@@ -18,13 +18,18 @@ package org.projectnessie.cel.extension;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.*;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.Library;
 import org.projectnessie.cel.Program;
+import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
@@ -43,15 +48,7 @@ public class StringsTest {
         new TestData("'tacocat'.charAt(3) == 'o'"),
         new TestData("'tacocat'.charAt(7) == ''"),
         new TestData("'©αT'.charAt(0) == '©' && '©αT'.charAt(1) == 'α' && '©αT'.charAt(2) == 'T'"),
-        new TestData(
-            "'tacocat'.charAt(30) == ''",
-            "String index out of range: 30",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(18, "Index 30 out of bounds for length 7");
-              }
-            }),
+        new TestData("'tacocat'.charAt(30) == ''", "String index out of range: 30"),
         new TestData("'tacocat'.indexOf('') == 0"),
         new TestData("'tacocat'.indexOf('ac') == 1"),
         new TestData("'tacocat'.indexOf('none') == -1"),
@@ -162,26 +159,8 @@ public class StringsTest {
         new TestData("'tacocat'.indexOf('a', 30) == -1", "String index out of range: 30"),
         new TestData("'tacocat'.lastIndexOf('a', -1) == -1", "String index out of range: -1"),
         new TestData("'tacocat'.lastIndexOf('a', 30) == -1", "String index out of range: 30"),
-        new TestData(
-            "\"tacocat\".substring(40) == \"cat\"",
-            "String index out of range: -33",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(14, "begin 40, end 7, length 7");
-                put(18, "Range [40, 7) out of bounds for length 7");
-              }
-            }),
-        new TestData(
-            "\"tacocat\".substring(-1) == \"cat\"",
-            "String index out of range: -1",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(14, "begin -1, end 7, length 7");
-                put(18, "Range [-1, 7) out of bounds for length 7");
-              }
-            }),
+        new TestData("\"tacocat\".substring(40) == \"cat\"", "String index out of range: 40"),
+        new TestData("\"tacocat\".substring(-1) == \"cat\"", "String index out of range: -1"),
         new TestData("\"tacocat\".substring(1, 50) == \"cat\"", "String index out of range: 50"),
         new TestData("\"tacocat\".substring(49, 50) == \"cat\"", "String index out of range: 49"),
         new TestData(
@@ -282,6 +261,77 @@ public class StringsTest {
         .isEqualTo(new String[] {"A", " ", "B", " ", "C"});
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        // Indexes count code points.
+        "'a😀b'.charAt(1) == '😀' && 'a😀b'.charAt(2) == 'b' && 'a😀b'.charAt(3) == ''",
+        "'a😀b'.indexOf('b') == 2 && 'a😀b😀b'.indexOf('b', 3) == 4",
+        "'a😀b'.indexOf('') == 0 && 'a😀b'.indexOf('', 2) == 2 && 'a😀b'.indexOf('', 3) == 3",
+        "'a😀b'.lastIndexOf('b') == 2 && 'a😀b😀b'.lastIndexOf('b', 3) == 2",
+        "'a😀b'.lastIndexOf('') == 3",
+        "'a😀b'.substring(1) == '😀b' && 'a😀b'.substring(3) == ''",
+        "'a😀b'.substring(1, 2) == '😀' && 'a😀b'.substring(0, 'a😀b'.size()) == 'a😀b'",
+        // An empty string is found around code points.
+        "'a😀b'.replace('', '-') == '-a-😀-b-'",
+        "'a😀b'.replace('', '-', 2) == '-a-😀b' && 'a😀b'.replace('', '-', 4) == '-a-😀-b-'",
+        "''.replace('', '-') == '-' && ''.replace('', '-', 1) == '-'",
+        "'a😀b'.split('') == ['a', '😀', 'b'] && 'a😀b'.split('', 2) == ['a', '😀b']",
+        "''.split('') == [] && ''.split('', 1) == [] && ''.split(',') == ['']",
+        // Empty strings at the end are kept.
+        "'a,b,,'.split(',') == ['a', 'b', '', ''] && ',,'.split(',') == ['', '', '']",
+        "'a,b,,'.split(',', -1) == 'a,b,,'.split(',')",
+        "'a,b,,'.split(',', 3) == ['a', 'b', ','] && 'ab'.split('b', 2) == ['a', '']",
+        // Lists of all kinds can be joined.
+        "['a', 'b'].map(x, x + 'x').join('-') == 'ax-bx'",
+        "['a', 'b'].filter(x, x != 'a').join() == 'b'",
+        "(['a'] + ['b', 'c']).join('-') == 'a-b-c'",
+        "'a,b'.split(',').join('-') == 'a-b'",
+        "[].join('-') == ''",
+        "l.join('-') == 'a-b' && l.join() == 'ab'",
+        "a.join('-') == 'a-b' && a.join() == 'ab'"
+      })
+  void codePointsAndLists(String expression) {
+    assertThat(evalWithLists(expression)).isSameAs(BoolT.True);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "'a😀b'.charAt(4)",
+        "'a😀b'.charAt(-1)",
+        "'a😀b'.indexOf('a', 4)",
+        "'a😀b'.lastIndexOf('a', 4)",
+        "'a😀b'.substring(4)",
+        "'a😀b'.substring(0, 4)",
+        "'a😀b'.substring(2, 1)",
+        "mixed.join()",
+        "mixed.join('-')",
+        "['a', string(1 / 0)].join('-')"
+      })
+  void codePointsAndListsErrors(String expression) {
+    assertThat(evalWithLists(expression)).isInstanceOf(Err.class);
+  }
+
+  private static Val evalWithLists(String expression) {
+    Env env =
+        Env.newEnv(
+            StringsLib.strings(),
+            EnvOption.declarations(
+                Decls.newVar("l", Decls.newListType(Decls.String)),
+                Decls.newVar("a", Decls.newListType(Decls.String)),
+                Decls.newVar("mixed", Decls.newListType(Decls.String))));
+    Env.AstIssuesTuple compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).describedAs("%s", compiled.getIssues()).isFalse();
+    return env.program(compiled.getAst())
+        .eval(
+            Map.of(
+                "l", List.of("a", "b"),
+                "a", new String[] {"a", "b"},
+                "mixed", List.of("a", 1L)))
+        .getVal();
+  }
+
   private static void testExpression(TestData testData) {
     Env env =
         Env.newCustomEnv(
@@ -314,7 +364,6 @@ public class StringsTest {
     private final String expression;
     private final String err;
     private final boolean parseOnly;
-    private final Map<Integer, String> versionedErrs;
 
     TestData(String expression) {
       this(expression, null);
@@ -325,14 +374,9 @@ public class StringsTest {
     }
 
     TestData(String expression, String err, boolean parseOnly) {
-      this(expression, err, parseOnly, null);
-    }
-
-    TestData(String expression, String err, boolean parseOnly, Map<Integer, String> versionedErrs) {
       this.expression = expression;
       this.err = err;
       this.parseOnly = parseOnly;
-      this.versionedErrs = versionedErrs;
     }
 
     public String getExpression() {
@@ -340,22 +384,6 @@ public class StringsTest {
     }
 
     public String getErr() {
-      // java 14 has different exception messages. The versionedErrs allow the test case to check on
-      // different error messages based on Java version.
-      // The `versionedErrs` has java version as key and sorted in descending order. It will allow
-      // multiple values based on java version. So far it is limited to major versions only.
-      // Since java9, Runtime.version() function can be used to get java version.
-      // For java8 support, "java.version" system property is still used to get the java version
-      String version = System.getProperty("java.version");
-      String[] versions = version.split("\\.");
-      int major = Integer.parseInt(versions[0]);
-      if (this.versionedErrs != null) {
-        for (Map.Entry<Integer, String> entry : this.versionedErrs.entrySet()) {
-          if (major >= entry.getKey()) {
-            return entry.getValue();
-          }
-        }
-      }
       return err;
     }
 
