@@ -23,6 +23,7 @@ import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Struct;
@@ -128,8 +129,8 @@ public abstract class MapT extends BaseVal implements Mapper, Container, Indexer
   }
 
   private Val mapEqual(Val other, boolean javaEquality) {
-    if (!(other instanceof MapT o)) {
-      return False;
+    if (!(other instanceof Mapper o)) {
+      return unequal(other);
     }
     if (nativeSize() != o.nativeSize()) {
       return False;

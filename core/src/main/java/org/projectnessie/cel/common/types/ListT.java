@@ -28,6 +28,7 @@ import static org.projectnessie.cel.common.types.Err.valOrErr;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.ListValue;
@@ -255,8 +256,8 @@ public abstract class ListT extends BaseVal implements Lister {
 
     @Override
     public Val equal(Val other) {
-      if (!(other instanceof ListT o)) {
-        return False;
+      if (!(other instanceof Lister o)) {
+        return unequal(other);
       }
       int currentSize = nativeSize();
       if (currentSize != o.nativeSize()) {
@@ -311,10 +312,7 @@ public abstract class ListT extends BaseVal implements Lister {
       if (this == o) {
         return true;
       }
-      if (!(o instanceof Val val)) {
-        return false;
-      }
-      return equal(val) == True;
+      return o instanceof ListT list && equal(list) == True;
     }
 
     @Override
