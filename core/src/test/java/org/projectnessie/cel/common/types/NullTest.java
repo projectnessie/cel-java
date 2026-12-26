@@ -16,6 +16,7 @@
 package org.projectnessie.cel.common.types;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.NullT.NullType;
 import static org.projectnessie.cel.common.types.StringT.StringType;
@@ -74,5 +75,14 @@ public class NullTest {
   @Test
   void nullValue() {
     assertThat(NullT.NullValue.value()).isSameAs(NullValue.NULL_VALUE);
+  }
+
+  @Test
+  @SuppressWarnings("removal")
+  void nullIsNoNumber() {
+    for (Class<?> type : new Class<?>[] {Integer.class, int.class, Long.class, Double.class}) {
+      assertThatThrownBy(() -> NullT.NullValue.convertToNative(type))
+          .hasMessageContaining("native type conversion error");
+    }
   }
 }

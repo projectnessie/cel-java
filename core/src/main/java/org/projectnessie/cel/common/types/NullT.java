@@ -43,9 +43,6 @@ public final class NullT extends BaseVal {
   @SuppressWarnings({"removal", "unchecked"})
   @Override
   public <T> T convertToNative(Class<T> typeDesc) {
-    if (typeDesc == Integer.class || typeDesc == int.class) {
-      return (T) (Integer) 0;
-    }
     if (typeDesc == Any.class) {
       return (T) PbAny;
     }
