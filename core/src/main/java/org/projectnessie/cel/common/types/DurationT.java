@@ -27,10 +27,10 @@ import static org.projectnessie.cel.common.types.Types.boolOf;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Value;
+import java.math.BigInteger;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.ZonedDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -64,32 +64,124 @@ public final class DurationT extends BaseVal
           Trait.ReceiverType,
           Trait.SubtractorType);
 
-  // Go's Duration represents the number of nanoseconds as an int64
-  // 	minDuration Duration = -1 << 63
-  //	maxDuration Duration = 1<<63 - 1
-  // This equates to:
-  //  minDuration in seconds:
+  // Like Go's Duration, the supported range is the number of nanoseconds that an int64 can hold.
+  // These are the whole seconds of the limits.
   public static final long minDurationSeconds = -9223372036L;
-  public static final long maxDurationSeconds = 9223372035L;
+  public static final long maxDurationSeconds = 9223372036L;
 
+  private static final int NANOS_PER_SECOND = 1_000_000_000;
+
+  /** More digits before the decimal point are always out of range, even as nanoseconds. */
+  private static final int MAX_INTEGER_DIGITS = 19;
+
+  /** More digits after the decimal point are below a nanosecond, even as hours. */
+  private static final int MAX_FRACTION_DIGITS = 30;
+
+  /**
+   * Parses a duration like {@code 1h30m}, {@code -1.5s}, or {@code 0}.
+   *
+   * <p>The sign applies to all components. The units are {@code h}, {@code m}, {@code s}, {@code
+   * ms}, {@code us}, and {@code ns}. Use {@link #rangeCheck()} to check that the result is in the
+   * supported range.
+   *
+   * @throws DateTimeException if the text isn't a duration
+   */
   public static DurationT durationOf(String s) {
-    Duration dur;
-    try {
-      dur = Duration.parse("PT" + s);
-    } catch (DateTimeParseException e) {
-      try {
-        dur = Duration.parse("P" + s);
-      } catch (DateTimeParseException e2) {
-        // Not sure whether ns is the only case here, but this is at least the only case that
-        // triggered a conformance-test failure.
-        if (s.endsWith("ns")) {
-          dur = Duration.ofNanos(Long.parseLong(s.substring(0, s.length() - 2)));
-        } else {
-          throw new DateTimeException("Cannot parse duration '" + s + "'", e2);
-        }
-      }
+    int length = s.length();
+    int pos = 0;
+    boolean negative = false;
+    if (length > 0 && (s.charAt(0) == '-' || s.charAt(0) == '+')) {
+      negative = s.charAt(0) == '-';
+      pos++;
     }
-    return durationOf(dur);
+    if (pos == length) {
+      throw invalidDuration(s);
+    }
+    if (pos == length - 1 && s.charAt(pos) == '0') {
+      return new DurationT(Duration.ZERO);
+    }
+    BigInteger nanos = BigInteger.ZERO;
+    while (pos < length) {
+      int start = pos;
+      pos = skipDigits(s, pos);
+      int end = pos;
+      int fractionStart = pos;
+      if (pos < length && s.charAt(pos) == '.') {
+        fractionStart = ++pos;
+        pos = skipDigits(s, pos);
+      }
+      if (start == end && fractionStart == pos) {
+        throw invalidDuration(s);
+      }
+      int fractionEnd = pos;
+      long unit;
+      if (s.startsWith("ns", pos)) {
+        unit = 1L;
+        pos += 2;
+      } else if (s.startsWith("us", pos)
+          || s.startsWith("\u00b5s", pos)
+          || s.startsWith("\u03bcs", pos)) {
+        unit = 1_000L;
+        pos += 2;
+      } else if (s.startsWith("ms", pos)) {
+        unit = 1_000_000L;
+        pos += 2;
+      } else if (s.startsWith("s", pos)) {
+        unit = NANOS_PER_SECOND;
+        pos++;
+      } else if (s.startsWith("m", pos)) {
+        unit = 60L * NANOS_PER_SECOND;
+        pos++;
+      } else if (s.startsWith("h", pos)) {
+        unit = 3600L * NANOS_PER_SECOND;
+        pos++;
+      } else {
+        throw invalidDuration(s);
+      }
+      nanos = nanos.add(componentNanos(s, start, end, fractionStart, fractionEnd, unit));
+    }
+    BigInteger[] parts =
+        (negative ? nanos.negate() : nanos)
+            .divideAndRemainder(BigInteger.valueOf(NANOS_PER_SECOND));
+    if (parts[0].bitLength() >= Long.SIZE - 1) {
+      return new DurationT(Duration.ofSeconds(negative ? Long.MIN_VALUE : Long.MAX_VALUE));
+    }
+    return new DurationT(Duration.ofSeconds(parts[0].longValue(), parts[1].longValue()));
+  }
+
+  private static BigInteger componentNanos(
+      String s, int start, int end, int fractionStart, int fractionEnd, long unit) {
+    while (start < end && s.charAt(start) == '0') {
+      start++;
+    }
+    BigInteger nanos = BigInteger.ZERO;
+    if (end - start > MAX_INTEGER_DIGITS) {
+      nanos = BigInteger.ONE.shiftLeft(Long.SIZE);
+    } else if (end > start) {
+      nanos = new BigInteger(s.substring(start, end));
+    }
+    nanos = nanos.multiply(BigInteger.valueOf(unit));
+    if (fractionStart < fractionEnd) {
+      BigInteger fraction =
+          new BigInteger(
+              s.substring(
+                  fractionStart, Math.min(fractionEnd, fractionStart + MAX_FRACTION_DIGITS)));
+      int digits = Math.min(fractionEnd - fractionStart, MAX_FRACTION_DIGITS);
+      nanos =
+          nanos.add(fraction.multiply(BigInteger.valueOf(unit)).divide(BigInteger.TEN.pow(digits)));
+    }
+    return nanos;
+  }
+
+  private static int skipDigits(String s, int pos) {
+    while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+      pos++;
+    }
+    return pos;
+  }
+
+  private static DateTimeException invalidDuration(String s) {
+    return new DateTimeException("Cannot parse duration '" + s + "'");
   }
 
   public static DurationT durationOf(com.google.protobuf.Duration d) {
@@ -118,13 +210,17 @@ public final class DurationT extends BaseVal
   }
 
   /**
-   * Verifies that the range of this duration conforms to Go's constraints, see above code comment.
+   * Verifies that this duration is in the range of Go's durations, about 292 years in both
+   * directions.
    */
   public Val rangeCheck() {
-    if (d.getSeconds() < minDurationSeconds || d.getSeconds() > maxDurationSeconds) {
+    try {
+      // The result is not used, this only checks that it is an int64.
+      d.toNanos();
+      return this;
+    } catch (ArithmeticException e) {
       return errDurationOutOfRange;
     }
-    return this;
   }
 
   /** Add implements traits.Adder.Add. */
@@ -133,7 +229,7 @@ public final class DurationT extends BaseVal
     switch (other.type().typeEnum()) {
       case Duration:
         try {
-          return durationOf(Overflow.addDurationChecked(d, ((DurationT) other).d));
+          return durationOf(Overflow.addDurationChecked(d, ((DurationT) other).d)).rangeCheck();
         } catch (OverflowException e) {
           return errDurationOverflow;
         }
@@ -191,22 +287,44 @@ public final class DurationT extends BaseVal
 
   private com.google.protobuf.Duration pbVal() {
     return com.google.protobuf.Duration.newBuilder()
-        .setSeconds(d.getSeconds())
-        .setNanos(d.getNano())
+        .setSeconds(wholeSeconds(d))
+        .setNanos(nanosOfSecond(d))
         .build();
   }
 
-  private long toJavaLong() {
-    return TimeUnit.SECONDS.toNanos(d.getSeconds()) + d.getNano();
+  /** Returns the seconds rounded toward zero. {@link Duration#getSeconds()} rounds down. */
+  private static long wholeSeconds(Duration d) {
+    return d.isNegative() && d.getNano() != 0 ? d.getSeconds() + 1 : d.getSeconds();
   }
 
-  private String toPbString() {
-    // 7506.000001s
-    long nanos = TimeUnit.NANOSECONDS.toMicros(d.getNano());
-    if (nanos == 0L) {
-      return String.format("%ds", d.getSeconds());
+  /** Returns the part below {@link #wholeSeconds}, which has the same sign. */
+  private static int nanosOfSecond(Duration d) {
+    return d.isNegative() && d.getNano() != 0 ? d.getNano() - NANOS_PER_SECOND : d.getNano();
+  }
+
+  private long toJavaLong() {
+    try {
+      return d.toNanos();
+    } catch (ArithmeticException e) {
+      return d.isNegative() ? Long.MIN_VALUE : Long.MAX_VALUE;
     }
-    return String.format("%d.%06ds", d.getSeconds(), TimeUnit.NANOSECONDS.toMicros(d.getNano()));
+  }
+
+  /** Returns the seconds with the digits of the fraction that are needed, such as {@code -1.5s}. */
+  private String toPbString() {
+    long seconds = wholeSeconds(d);
+    int nanos = Math.abs(nanosOfSecond(d));
+    if (nanos == 0) {
+      return seconds + "s";
+    }
+    String fraction = Integer.toString(NANOS_PER_SECOND + nanos).substring(1);
+    int end = fraction.length();
+    while (fraction.charAt(end - 1) == '0') {
+      end--;
+    }
+    // Zero seconds have no sign.
+    String sign = d.isNegative() ? "-" : "";
+    return sign + Math.abs(seconds) + '.' + fraction.substring(0, end) + 's';
   }
 
   /** ConvertToType implements ref.Val.ConvertToType. */
@@ -235,7 +353,7 @@ public final class DurationT extends BaseVal
   @Override
   public Val negate() {
     try {
-      return durationOf(Overflow.negateDurationChecked(d));
+      return durationOf(Overflow.negateDurationChecked(d)).rangeCheck();
     } catch (OverflowException e) {
       return errDurationOverflow;
     }
@@ -260,7 +378,7 @@ public final class DurationT extends BaseVal
       return noSuchOverload(this, "subtract", other);
     }
     try {
-      return durationOf(Overflow.subtractDurationChecked(d, ((DurationT) other).d));
+      return durationOf(Overflow.subtractDurationChecked(d, ((DurationT) other).d)).rangeCheck();
     } catch (OverflowException e) {
       return errDurationOverflow;
     }
@@ -296,18 +414,18 @@ public final class DurationT extends BaseVal
   }
 
   public static Val timeGetHours(Duration duration) {
-    return IntT.intOf(TimeUnit.SECONDS.toHours(duration.getSeconds()));
+    return IntT.intOf(TimeUnit.SECONDS.toHours(wholeSeconds(duration)));
   }
 
   public static Val timeGetMinutes(Duration duration) {
-    return IntT.intOf(TimeUnit.SECONDS.toMinutes(duration.getSeconds()));
+    return IntT.intOf(TimeUnit.SECONDS.toMinutes(wholeSeconds(duration)));
   }
 
   public static Val timeGetSeconds(Duration duration) {
-    return IntT.intOf(duration.getSeconds());
+    return IntT.intOf(wholeSeconds(duration));
   }
 
   public static Val timeGetMilliseconds(Duration duration) {
-    return IntT.intOf(TimeUnit.NANOSECONDS.toMillis(duration.getNano()));
+    return IntT.intOf(TimeUnit.NANOSECONDS.toMillis(nanosOfSecond(duration)));
   }
 }
