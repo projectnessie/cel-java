@@ -29,8 +29,6 @@ import static org.projectnessie.cel.common.types.Types.boolOf;
 
 import com.google.api.expr.v1alpha1.Type;
 import java.math.BigInteger;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -193,46 +191,133 @@ public final class NetworkLib implements Library {
     if (text.contains("%")) {
       return newErr("IP Address with zone value is not allowed");
     }
-    if (text.indexOf(':') >= 0 && text.indexOf('.') >= 0) {
-      return newErr("IPv4-mapped IPv6 address is not allowed");
+    byte[] bytes = text.indexOf(':') >= 0 ? parseIpv6(text) : parseIpv4(text);
+    if (bytes == null) {
+      return newErr("IP Address '%s' parse error during conversion from string", text);
     }
-    try {
-      if (text.indexOf(':') >= 0) {
-        InetAddress address = InetAddress.getByName(text);
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 4) {
-          return new IpT(bytes, 4);
-        }
-        if (bytes.length == 16) {
-          return new IpT(bytes, 6);
-        }
-      } else {
-        return new IpT(parseIpv4(text), 4);
-      }
-    } catch (IllegalArgumentException | UnknownHostException e) {
-      // fall through
+    if (bytes.length == 16 && isIpv4Mapped(bytes)) {
+      // The conformance tests reject only the form that contains an IPv4 literal.
+      return text.indexOf('.') >= 0
+          ? newErr("IPv4-mapped IPv6 address is not allowed")
+          : new IpT(Arrays.copyOfRange(bytes, 12, 16), 4);
     }
-    return newErr("IP Address '%s' parse error during conversion from string", text);
+    return new IpT(bytes, bytes.length == 4 ? 4 : 6);
   }
 
+  private static boolean isIpv4Mapped(byte[] bytes) {
+    for (int i = 0; i < 10; i++) {
+      if (bytes[i] != 0) {
+        return false;
+      }
+    }
+    return bytes[10] == (byte) 0xff && bytes[11] == (byte) 0xff;
+  }
+
+  /** Returns the bytes of an IPv4 literal, or {@code null} if the text isn't one. */
   private static byte[] parseIpv4(String text) {
-    String[] parts = text.split("\\.", -1);
+    String[] parts = text.split("\\.", 5);
     if (parts.length != 4) {
-      throw new IllegalArgumentException("invalid IPv4 address");
+      return null;
     }
     byte[] bytes = new byte[4];
     for (int i = 0; i < 4; i++) {
-      String part = parts[i];
-      if (part.isEmpty() || (part.length() > 1 && part.charAt(0) == '0')) {
-        throw new IllegalArgumentException("invalid IPv4 address");
-      }
-      int value = Integer.parseInt(part);
-      if (value < 0 || value > 255) {
-        throw new IllegalArgumentException("invalid IPv4 address");
+      int value = parseDecimal(parts[i], 255);
+      if (value < 0) {
+        return null;
       }
       bytes[i] = (byte) value;
     }
     return bytes;
+  }
+
+  /**
+   * Returns the bytes of an IPv6 literal, or {@code null} if the text isn't one.
+   *
+   * <p>Does not use {@link java.net.InetAddress}, which asks the system's name service for text
+   * that isn't a literal.
+   */
+  private static byte[] parseIpv6(String text) {
+    byte[] bytes = new byte[16];
+    int count = 0;
+    int gap = -1;
+    int pos = 0;
+    if (text.startsWith("::")) {
+      gap = 0;
+      pos = 2;
+    }
+    while (pos < text.length()) {
+      int end = pos;
+      int value = 0;
+      while (end < text.length() && hexDigit(text.charAt(end)) >= 0) {
+        if (end - pos == 4) {
+          return null;
+        }
+        value = value << 4 | hexDigit(text.charAt(end++));
+      }
+      if (end < text.length() && text.charAt(end) == '.') {
+        // An IPv4 address can replace the last two groups.
+        byte[] ipv4 = parseIpv4(text.substring(pos));
+        if (ipv4 == null || count > 12 || (gap < 0 && count != 12)) {
+          return null;
+        }
+        System.arraycopy(ipv4, 0, bytes, count, 4);
+        count += 4;
+        break;
+      }
+      if (end == pos || count == 16) {
+        return null;
+      }
+      bytes[count++] = (byte) (value >> 8);
+      bytes[count++] = (byte) value;
+      if (end == text.length()) {
+        break;
+      }
+      pos = end + 1;
+      if (text.charAt(end) != ':' || pos == text.length()) {
+        return null;
+      }
+      if (text.charAt(pos) == ':') {
+        if (gap >= 0) {
+          return null;
+        }
+        gap = count;
+        pos++;
+      }
+    }
+    if (gap < 0 || count == 16) {
+      // "::" stands for at least one group.
+      return gap < 0 && count == 16 ? bytes : null;
+    }
+    int tail = 16 - (count - gap);
+    System.arraycopy(bytes, gap, bytes, tail, count - gap);
+    Arrays.fill(bytes, gap, tail, (byte) 0);
+    return bytes;
+  }
+
+  private static int hexDigit(char c) {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+    }
+    return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+  }
+
+  /** Parses ASCII digits without a sign or leading zeros. Returns -1 for any other text. */
+  private static int parseDecimal(String text, int max) {
+    if (text.isEmpty() || text.length() > 3 || (text.length() > 1 && text.charAt(0) == '0')) {
+      return -1;
+    }
+    int value = 0;
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (c < '0' || c > '9') {
+        return -1;
+      }
+      value = value * 10 + c - '0';
+    }
+    return value <= max ? value : -1;
   }
 
   private static Val parseCidr(String text) {
@@ -249,16 +334,15 @@ public final class NetworkLib implements Library {
     if (!(parsedIp instanceof IpT ip)) {
       return parsedIp;
     }
-    try {
-      int prefix = Integer.parseInt(prefixText);
-      int bits = ip.family == 4 ? 32 : 128;
-      if (prefix < 0 || prefix > bits) {
-        return newErr("network address parse error during conversion from string");
-      }
-      return new CidrT(ip, prefix);
-    } catch (NumberFormatException e) {
+    if (ip.family == 4 && ipText.indexOf(':') >= 0) {
+      // The prefix length would count other bits than the address has.
+      return newErr("IPv4-mapped IPv6 address is not allowed");
+    }
+    int prefix = parseDecimal(prefixText, ip.family == 4 ? 32 : 128);
+    if (prefix < 0) {
       return newErr("network address parse error during conversion from string");
     }
+    return new CidrT(ip, prefix);
   }
 
   private static BigInteger unsigned(byte[] bytes) {
@@ -321,10 +405,7 @@ public final class NetworkLib implements Library {
     StringBuilder result = new StringBuilder();
     for (int i = 0; i < words.length; i++) {
       if (i == bestStart) {
-        if (!result.isEmpty() && result.charAt(result.length() - 1) != ':') {
-          result.append(':');
-        }
-        result.append(':');
+        result.append("::");
         i += bestLength - 1;
         continue;
       }
@@ -390,22 +471,33 @@ public final class NetworkLib implements Library {
       return switch (function) {
         case "family" -> intOf(family);
         case "isUnspecified" -> boolOf(unsigned(bytes).signum() == 0);
-        case "isLoopback" ->
-            boolOf(family == 4 ? (bytes[0] & 0xff) == 127 : unsigned(bytes).equals(BigInteger.ONE));
+        case "isLoopback" -> boolOf(isLoopback());
         case "isGlobalUnicast" ->
-            boolOf(!isMulticast() && unsigned(bytes).signum() != 0 && !isBroadcast());
+            // Like Go's netip.Addr, this includes private address ranges.
+            boolOf(
+                !isMulticast()
+                    && unsigned(bytes).signum() != 0
+                    && !isBroadcast()
+                    && !isLoopback()
+                    && !isLinkLocalUnicast());
         case "isLinkLocalMulticast" ->
             boolOf(
                 family == 4
                     ? canonical.startsWith("224.0.0.")
-                    : (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0x02);
-        case "isLinkLocalUnicast" ->
-            boolOf(
-                family == 4
-                    ? (bytes[0] & 0xff) == 169 && (bytes[1] & 0xff) == 254
-                    : (bytes[0] & 0xff) == 0xfe && ((bytes[1] & 0xc0) == 0x80));
+                    : (bytes[0] & 0xff) == 0xff && (bytes[1] & 0x0f) == 0x02);
+        case "isLinkLocalUnicast" -> boolOf(isLinkLocalUnicast());
         default -> noSuchOverload(this, function, overload, args);
       };
+    }
+
+    private boolean isLoopback() {
+      return family == 4 ? (bytes[0] & 0xff) == 127 : unsigned(bytes).equals(BigInteger.ONE);
+    }
+
+    private boolean isLinkLocalUnicast() {
+      return family == 4
+          ? (bytes[0] & 0xff) == 169 && (bytes[1] & 0xff) == 254
+          : (bytes[0] & 0xff) == 0xfe && (bytes[1] & 0xc0) == 0x80;
     }
 
     private boolean isMulticast() {
