@@ -874,8 +874,7 @@ final class StringQualifier implements Coster, ConstantQualifierEquator, Qualifi
       if (obj == HostMaps.ABSENT) {
         obj = HostMaps.get(m, celValue);
         if (obj == HostMaps.ABSENT) {
-          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
-          return refResolve(adapter, celValue, m);
+          return noSuchKey(celValue);
         }
       }
       return obj != null ? obj : NullValue;
@@ -1058,7 +1057,9 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
         obj = HostMaps.get(m, celValue);
         if (obj == HostMaps.ABSENT) {
           // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
-          return refResolve(adapter, celValue, m);
+          return HostMaps.hasOnlyKeysOf(m, Long.class, Integer.class)
+              ? noSuchKey(celValue)
+              : refResolve(adapter, celValue, m);
         }
       }
       return obj;
@@ -1153,7 +1154,9 @@ final class UintQualifier implements Coster, ConstantQualifierEquator {
         obj = HostMaps.get(m, celValue);
         if (obj == HostMaps.ABSENT) {
           // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
-          return refResolve(adapter, celValue, m);
+          return HostMaps.hasOnlyKeysOf(m, ULong.class, ULong.class)
+              ? noSuchKey(celValue)
+              : refResolve(adapter, celValue, m);
         }
       }
       return obj;
@@ -1237,8 +1240,7 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
       if (obj == HostMaps.ABSENT) {
         obj = HostMaps.get(m, celValue);
         if (obj == HostMaps.ABSENT) {
-          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
-          return refResolve(adapter, celValue, m);
+          return noSuchKey(celValue);
         }
       }
     } else if (isUnknown(obj)) {
@@ -1297,9 +1299,9 @@ final class HostMaps {
 
   /**
    * Looks up one key representation in a host map. Constant qualifiers probe the Java key forms
-   * first and then the CEL value, for example for {@code Map.of(stringOf("a"), intOf(1))}, before
-   * falling back to the adapted map. A map can mix Java and CEL value keys, so this does not infer
-   * the key representation from other entries.
+   * first and then the CEL value, for example for {@code Map.of(stringOf("a"), intOf(1))}. A map
+   * can mix Java and CEL value keys, so this does not infer the key representation from other
+   * entries. Only numeric qualifiers fall back to the adapted map, if it can have an equal key.
    */
   @SuppressWarnings("rawtypes")
   static Object get(Map m, Object key) {
@@ -1310,6 +1312,19 @@ final class HostMaps {
       // A sorted or otherwise restricted map rejects keys it cannot contain.
       return ABSENT;
     }
+  }
+
+  /**
+   * Whether all keys have one of two Java types. If both were probed, the adapted map has no equal
+   * key either, and copying the whole map to find that out is not necessary.
+   */
+  static boolean hasOnlyKeysOf(Map<?, ?> m, Class<?> type, Class<?> otherType) {
+    for (Object key : m.keySet()) {
+      if (!type.isInstance(key) && !otherType.isInstance(key)) {
+        return false;
+      }
+    }
+    return true;
   }
 }
 

@@ -55,6 +55,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -870,6 +871,65 @@ class NativePlanTest {
     }
   }
 
+  /** A host map that can be asked for a key, but whose entries must not be copied. */
+  private static <K, V> Map<K, V> uncopyable(Map<K, V> entries, boolean keysVisible) {
+    return new HashMap<>(entries) {
+      @Override
+      public Set<K> keySet() {
+        assertThat(keysVisible).describedAs("must not traverse the keys").isTrue();
+        return super.keySet();
+      }
+
+      @Override
+      public Set<Map.Entry<K, V>> entrySet() {
+        throw new AssertionError("must not copy the map");
+      }
+    };
+  }
+
+  static Stream<Arguments> missingKeysDoNotCopyTheHostMap() {
+    Map<?, ?> strings = uncopyable(Map.of("a", "x"), false);
+    Map<?, ?> bools = uncopyable(Map.of(true, "x"), false);
+    Map<?, ?> longs = uncopyable(Map.of(1L, "x"), true);
+    Map<?, ?> ints = uncopyable(Map.of(1, "x"), true);
+    Map<?, ?> uints = uncopyable(Map.of(ULong.valueOf(1L), "x"), true);
+    return Stream.of(
+        arguments("m.b", strings, "b"),
+        arguments("m['b']", strings, "b"),
+        arguments("m[k]", strings, "b"),
+        arguments("(k == k ? m : m).b", strings, "b"),
+        arguments("m[false]", bools, false),
+        arguments("m[k]", bools, false),
+        arguments("m[2]", longs, 2L),
+        arguments("m[k]", longs, 2L),
+        arguments("m[2]", ints, 2L),
+        arguments("m[k]", ints, 2),
+        arguments("m[2u]", uints, 2L),
+        arguments("m[k]", uints, ULong.valueOf(2L)));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void missingKeysDoNotCopyTheHostMap(String expression, Map<?, ?> map, Object key) {
+    Env mapEnv =
+        newEnv(
+            declarations(
+                Decls.newVar("m", Decls.newMapType(Decls.Dyn, Decls.String)),
+                Decls.newVar("k", Decls.Dyn)));
+    Ast ast = compile(mapEnv, expression);
+    for (EvalOption[] options :
+        new EvalOption[][] {
+          {}, {OptOptimize}, {OptDisableNativeEval}, {OptOptimize, OptDisableNativeEval}
+        }) {
+      Val actual =
+          mapEnv.program(ast, evalOptions(options)).eval(Map.of("m", map, "k", key)).getVal();
+      assertThat(actual)
+          .describedAs("%s with %s", expression, Arrays.toString(options))
+          .isInstanceOf(Err.class);
+      assertThat(actual.toString()).contains("no such key");
+    }
+  }
+
   @Test
   void constantIntKeysAreNotNarrowedAndFindCelValueKeys() {
     Ast wide = compile("names[4294967297]");
@@ -927,6 +987,15 @@ class NativePlanTest {
         arguments("dm[1.0]", Map.of("dm", Map.of(1L, "a")), stringOf("a")),
         arguments("dm[1u]", Map.of("dm", Map.of(1L, "a")), stringOf("a")),
         arguments("im[1]", Map.of("im", Map.of((short) 1, "a")), stringOf("a")),
+        arguments("im[1]", Map.of("im", Map.of((byte) 1, "a")), stringOf("a")),
+        arguments("dm[1]", Map.of("dm", Map.of("x", "b", 1.0f, "a")), stringOf("a")),
+        arguments("dm[1]", Map.of("dm", Map.of(ULong.valueOf(1L), "a")), stringOf("a")),
+        arguments("dm[1u]", Map.of("dm", Map.of(1.0d, "a")), stringOf("a")),
+        arguments("dm[1]", Map.of("dm", Map.of("1", "a", true, "b", 2L, "c")), null),
+        arguments("dm[-1]", Map.of("dm", Map.of(ULong.valueOf(-1L), "a")), null),
+        arguments("dm['a']", Map.of("dm", Map.of(1L, "b", stringOf("a"), "a")), stringOf("a")),
+        arguments("dm[true]", Map.of("dm", Map.of(True, "a")), stringOf("a")),
+        arguments("dm[true]", Map.of("dm", Map.of("true", "a", 1L, "b")), null),
         arguments("im[k]", Map.of("im", Map.of(1L, "a"), "k", 1.0d), stringOf("a")),
         arguments("l[dyn(1u)]", Map.of("l", new int[] {7, 8}), intOf(8)),
         // A non-integral, NaN or out-of-range index is an error, as for the adapted list.
