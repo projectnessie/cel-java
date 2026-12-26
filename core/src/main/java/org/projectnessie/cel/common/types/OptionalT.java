@@ -23,6 +23,7 @@ import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
+import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 
 import com.google.protobuf.Message;
 import java.time.Duration;
@@ -41,7 +42,13 @@ import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
 
-/** Runtime value for CEL optional_type values. */
+/**
+ * Runtime value for CEL {@code optional_type} values.
+ *
+ * <p>An optional distinguishes absence from a present CEL value, including a present CEL null.
+ * Optional access helpers return either a present optional, {@link #none()}, or a CEL error value
+ * when the operand does not support the requested operation.
+ */
 public final class OptionalT extends BaseVal implements FieldTester, Indexer, Receiver {
   public static final String OptionalTypeName = "optional_type";
   public static final Type OptionalType =
@@ -58,30 +65,37 @@ public final class OptionalT extends BaseVal implements FieldTester, Indexer, Re
     this.present = present;
   }
 
+  /** Returns the singleton absent optional. */
   public static OptionalT none() {
     return None;
   }
 
+  /** Returns a present optional containing the non-null CEL value. */
   public static OptionalT of(Val value) {
     return new OptionalT(Objects.requireNonNull(value, "value"), true);
   }
 
+  /** Returns an absent optional for a CEL zero value, otherwise a present optional. */
   public static OptionalT ofNonZeroValue(Val value) {
     return isZeroValue(value) ? none() : of(value);
   }
 
+  /** Applies optional field selection to a CEL operand. */
   public static Val optionalSelect(Val operand, Val field) {
     return optionalAccess(operand, field);
   }
 
+  /** Applies optional indexing to a CEL operand. */
   public static Val optionalIndex(Val operand, Val index) {
     return optionalAccess(operand, index);
   }
 
+  /** Returns whether this optional contains a value. */
   public boolean hasValue() {
     return present;
   }
 
+  /** Returns the contained CEL value, or {@code null} when absent. */
   public Val getValue() {
     return value;
   }
@@ -222,14 +236,17 @@ public final class OptionalT extends BaseVal implements FieldTester, Indexer, Re
     }
     if (operand instanceof Mapper mapper) {
       Val value = mapper.find(index);
-      return value == null ? none() : of(value);
+      if (value == null) {
+        return none();
+      }
+      return isUnknownOrError(value) ? value : of(value);
     }
     if (operand instanceof Indexer indexer) {
       Val value = indexer.get(index);
       if (isMissingAccess(value)) {
         return none();
       }
-      return value instanceof Err ? value : of(value);
+      return isUnknownOrError(value) ? value : of(value);
     }
     return noSuchOverload(operand, "optional access", index);
   }
@@ -259,7 +276,9 @@ public final class OptionalT extends BaseVal implements FieldTester, Indexer, Re
 
   @Override
   public int hashCode() {
-    return present ? Objects.hash(OptionalType, value) : Objects.hash(OptionalType);
+    // Same value as Objects.hash(OptionalType[, value]), without the varargs array.
+    int h = 31 + OptionalType.hashCode();
+    return present ? 31 * h + value.hashCode() : h;
   }
 
   @Override

@@ -16,6 +16,7 @@
 package org.projectnessie.cel.parser;
 
 import com.google.api.expr.v1alpha1.Constant;
+import com.google.api.expr.v1alpha1.Constant.ConstantKindCase;
 import com.google.api.expr.v1alpha1.Expr;
 import com.google.api.expr.v1alpha1.Expr.Call;
 import com.google.api.expr.v1alpha1.Expr.Comprehension;
@@ -27,6 +28,8 @@ import com.google.api.expr.v1alpha1.Expr.Ident;
 import com.google.api.expr.v1alpha1.Expr.Select;
 import com.google.api.expr.v1alpha1.SourceInfo;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 import org.projectnessie.cel.common.debug.Debug;
 import org.projectnessie.cel.common.operators.Operator;
 
@@ -43,6 +46,10 @@ import org.projectnessie.cel.common.operators.Operator;
  * be applied when they affect operator precedence.
  */
 public final class Unparser {
+
+  private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+  private static final Pattern QUOTABLE = Pattern.compile("[^`\\\\\n\r]*");
+  private static final Set<String> KEYWORDS = Set.of("true", "false", "null", "in");
 
   private final SourceInfo info;
   private final StringBuilder str;
@@ -123,6 +130,26 @@ public final class Unparser {
         case Subtract:
           visitCallBinary(expr);
           return;
+        // optional selection and optional index operators
+        case OptionalSelect:
+          if (expr.getArgsCount() == 2
+              && expr.getArgs(1).getConstExpr().getConstantKindCase()
+                  == ConstantKindCase.STRING_VALUE) {
+            visitReceiver(expr.getArgs(0));
+            str.append(".?");
+            visitField(expr.getArgs(1).getConstExpr().getStringValue());
+            return;
+          }
+          break;
+        case OptionalIndex:
+          if (expr.getArgsCount() == 2) {
+            visitReceiver(expr.getArgs(0));
+            str.append("[?");
+            visit(expr.getArgs(1));
+            str.append("]");
+            return;
+          }
+          break;
       }
     }
     // standard function calls.
@@ -179,8 +206,7 @@ public final class Unparser {
     String fun = expr.getFunction();
     List<Expr> args = expr.getArgsList();
     if (expr.hasTarget()) {
-      boolean nested = isBinaryOrTernaryOperator(expr.getTarget());
-      visitMaybeNested(expr.getTarget(), nested);
+      visitReceiver(expr.getTarget());
       str.append(".");
     }
     str.append(fun);
@@ -196,8 +222,7 @@ public final class Unparser {
 
   void visitCallIndex(Call expr) {
     List<Expr> args = expr.getArgsList();
-    boolean nested = isBinaryOrTernaryOperator(args.get(0));
-    visitMaybeNested(args.get(0), nested);
+    visitReceiver(args.get(0));
     str.append("[");
     visit(args.get(1));
     str.append("]");
@@ -211,8 +236,8 @@ public final class Unparser {
       throw new IllegalStateException(String.format("cannot unmangle operator: %s", fun));
     }
     str.append(unmangled);
-    boolean nested = isComplexOperator(args.get(0));
-    visitMaybeNested(args.get(0), nested);
+    Expr arg = args.get(0);
+    visitMaybeNested(arg, isComplexOperator(arg) || isUnaryOperator(arg) || isNumber(arg));
   }
 
   void visitComprehension(Comprehension expr) {
@@ -223,6 +248,12 @@ public final class Unparser {
   }
 
   void visitConst(Constant v) {
+    if (v.getConstantKindCase() == ConstantKindCase.DOUBLE_VALUE
+        && !Double.isFinite(v.getDoubleValue())) {
+      // There are no literals for these values.
+      str.append("double(\"").append(v.getDoubleValue()).append("\")");
+      return;
+    }
     str.append(Debug.formatLiteral(v));
   }
 
@@ -237,8 +268,10 @@ public final class Unparser {
       if (i > 0) {
         str.append(", ");
       }
-      Expr elem = elems.get(i);
-      visit(elem);
+      if (expr.getOptionalIndicesList().contains(i)) {
+        str.append("?");
+      }
+      visit(elems.get(i));
     }
     str.append("]");
   }
@@ -248,10 +281,9 @@ public final class Unparser {
     if (expr.getTestOnly()) {
       str.append("has(");
     }
-    boolean nested = !expr.getTestOnly() && isBinaryOrTernaryOperator(expr.getOperand());
-    visitMaybeNested(expr.getOperand(), nested);
+    visitReceiver(expr.getOperand());
     str.append(".");
-    str.append(expr.getField());
+    visitField(expr.getField());
     if (expr.getTestOnly()) {
       str.append(")");
     }
@@ -276,8 +308,10 @@ public final class Unparser {
         str.append(", ");
       }
       Entry entry = entries.get(i);
-      String f = entry.getFieldKey();
-      str.append(f);
+      if (entry.getOptionalEntry()) {
+        str.append("?");
+      }
+      visitField(entry.getFieldKey());
       str.append(": ");
       Expr v = entry.getValue();
       visit(v);
@@ -293,13 +327,36 @@ public final class Unparser {
         str.append(", ");
       }
       Entry entry = entries.get(i);
-      Expr k = entry.getMapKey();
-      visit(k);
+      if (entry.getOptionalEntry()) {
+        str.append("?");
+      }
+      visit(entry.getMapKey());
       str.append(": ");
       Expr v = entry.getValue();
       visit(v);
     }
     str.append("}");
+  }
+
+  /** Visits the operand of a selection, an index operation, or a member function call. */
+  private void visitReceiver(Expr expr) {
+    visitMaybeNested(
+        expr,
+        isBinaryOrTernaryOperator(expr)
+            || isUnaryOperator(expr)
+            || (isNumber(expr) && Debug.formatLiteral(expr.getConstExpr()).startsWith("-")));
+  }
+
+  /** Visits the name of a field, which needs quotes if it is not an identifier. */
+  private void visitField(String name) {
+    if (IDENTIFIER.matcher(name).matches() && !KEYWORDS.contains(name)) {
+      str.append(name);
+    } else if (QUOTABLE.matcher(name).matches()) {
+      str.append('`').append(name).append('`');
+    } else {
+      throw new IllegalStateException(
+          String.format("a field name cannot contain these characters: '%s'", name));
+    }
   }
 
   void visitMaybeNested(Expr expr, boolean nested) {
@@ -366,6 +423,20 @@ public final class Unparser {
       return false;
     }
     return isLowerPrecedence(op, expr);
+  }
+
+  private static boolean isUnaryOperator(Expr expr) {
+    String function = expr.getCallExpr().getFunction();
+    return function.equals(Operator.LogicalNot.id) || function.equals(Operator.Negate.id);
+  }
+
+  /** Tests for a number, which a preceding minus sign would change. */
+  private static boolean isNumber(Expr expr) {
+    return switch (expr.getConstExpr().getConstantKindCase()) {
+      case INT64_VALUE, UINT64_VALUE -> true;
+      case DOUBLE_VALUE -> Double.isFinite(expr.getConstExpr().getDoubleValue());
+      default -> false;
+    };
   }
 
   /** Indicate whether this is a binary or ternary operator. */

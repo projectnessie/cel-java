@@ -15,13 +15,13 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.api.expr.v1alpha1.Constant;
 import com.google.protobuf.Any;
@@ -41,6 +41,7 @@ import org.projectnessie.cel.common.types.traits.Adder;
 import org.projectnessie.cel.common.types.traits.Comparer;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 import org.projectnessie.cel.parser.Unescape;
 
 /** Bytes type that implements ref.Val and supports add, compare, and size operations. */
@@ -74,6 +75,7 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
       return noSuchOverload(this, "add", other);
     }
     byte[] o = ((BytesT) other).b;
+    OperationCheckpoints.beforeAllocation((long) b.length + o.length);
     byte[] n = Arrays.copyOf(b, b.length + o.length);
     System.arraycopy(o, 0, n, b.length, o.length);
     return new BytesT(n, false);
@@ -105,6 +107,10 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
   @SuppressWarnings({"removal", "unchecked"})
   @Override
   public <T> T convertToNative(Class<T> typeDesc) {
+    if (typeDesc == Val.class || typeDesc == BytesT.class) {
+      return (T) this;
+    }
+    OperationCheckpoints.beforeAllocation(b.length);
     if (typeDesc == ByteString.class || typeDesc == Object.class) {
       return (T) ByteString.copyFrom(this.b);
     }
@@ -127,9 +133,6 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
     if (typeDesc == ByteBuffer.class) {
       return (T) ByteBuffer.wrap(Arrays.copyOf(this.b, this.b.length)).asReadOnlyBuffer();
     }
-    if (typeDesc == Val.class || typeDesc == BytesT.class) {
-      return (T) this;
-    }
     if (typeDesc == Value.class) {
       // CEL follows the proto3 to JSON conversion by encoding bytes to a string via base64.
       // The encoding below matches the golang 'encoding/json' behavior during marshaling,
@@ -147,6 +150,7 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
   public Val convertToType(Type typeValue) {
     switch (typeValue.typeEnum()) {
       case String:
+        OperationCheckpoints.beforeAllocation(b.length);
         try {
           return stringOf(Unescape.toUtf8(ByteBuffer.wrap(b)));
         } catch (Exception e) {
@@ -165,8 +169,7 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Bytes -> boolOf(Arrays.equals(b, ((BytesT) other).b));
-      case Null, Bool, Double, Int, List, Map, Object, String, Type, Uint -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

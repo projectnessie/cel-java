@@ -18,12 +18,17 @@ package org.projectnessie.cel.common.types;
 import static java.util.Arrays.asList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.DurationT.DurationType;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
+import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
 import static org.projectnessie.cel.common.types.Err.errDurationOverflow;
+import static org.projectnessie.cel.common.types.Err.errTimestampOutOfRange;
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.IntT.intOf;
+import static org.projectnessie.cel.common.types.StringT.StringType;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.TimestampT.TimestampType;
 import static org.projectnessie.cel.common.types.TimestampT.ZoneIdZ;
@@ -47,13 +52,21 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EnvOption;
+import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
 
 public class TimestampTest {
@@ -403,7 +416,7 @@ public class TimestampTest {
             intOf(dtZlocal.getHour()),
             intOf(dtZlocal.getMinute()),
             intOf(dtZlocal.getSecond()),
-            intOf(dtZlocal.getDayOfWeek().getValue()),
+            intOf(dtZlocal.getDayOfWeek().getValue() % 7),
             intOf(dtZlocal.getDayOfYear() - 1));
 
     // check the timestampGetXyzWithTu methods (with a time-zone)
@@ -432,7 +445,7 @@ public class TimestampTest {
             intOf(atZone.getHour()),
             intOf(atZone.getMinute()),
             intOf(atZone.getSecond()),
-            intOf(atZone.getDayOfWeek().getValue()),
+            intOf(atZone.getDayOfWeek().getValue() % 7),
             intOf(atZone.getDayOfYear() - 1));
   }
 
@@ -472,5 +485,160 @@ public class TimestampTest {
     z = timestampOf(ts9).value();
     assertThat(z).extracting(x -> ((ZonedDateTime) x).toEpochSecond()).isEqualTo(secondsEpoch);
     assertThat(z).extracting(x -> ((ZonedDateTime) x).getNano()).isEqualTo(nano9);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "2020-01-01T01:00:00+01:00, 2020-01-01T00:00:00Z",
+    "2019-12-31T19:00:00-05:00, 2020-01-01T00:00:00Z",
+    "2020-01-01T00:00:00-00:00, 2020-01-01T00:00:00Z",
+    "2020-01-01T23:59:00+23:59, 2020-01-01T00:00:00Z",
+    "2020-01-01T00:00:00.5Z, 2020-01-01T00:00:00.500Z",
+    "2020-01-01T00:00:00.123456789987Z, 2020-01-01T00:00:00.123456789Z",
+    "2024-02-29T00:00:00Z, 2024-02-29T00:00:00Z",
+    "0001-01-01T00:00:00Z, 0001-01-01T00:00:00Z",
+    "9999-12-31T23:59:59.999999999Z, 9999-12-31T23:59:59.999999999Z"
+  })
+  void parseRfc3339(String text, String instant) {
+    Val timestamp = stringOf(text).convertToType(TimestampType);
+    assertThat(timestamp).isEqualTo(timestampOf(Instant.parse(instant)));
+    // The text of a timestamp is in UTC.
+    assertThat(timestamp.convertToType(StringType).value().toString()).endsWith("Z");
+    assertThat(timestamp.convertToType(StringType).convertToType(TimestampType))
+        .isEqualTo(timestamp);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "2023-02-30T00:00:00Z",
+        "2023-02-29T00:00:00Z",
+        "2023-04-31T00:00:00Z",
+        "2023-13-01T00:00:00Z",
+        "2023-00-01T00:00:00Z",
+        "2023-01-01T24:00:00Z",
+        "2023-01-01T23:59:60Z",
+        "2023-01-01T00:00:00",
+        "2023-01-01T00:00Z",
+        "2023-01-01T00:00:00.Z",
+        "2023-01-01T00:00:00,5Z",
+        "2023-01-01T00:00:00+24:00",
+        "2023-01-01T00:00:00+01:60",
+        "2023-01-01T00:00:00+0100",
+        "2023-01-01T00:00:00+1:00",
+        "2023-01-01T00:00:00Z ",
+        "2023-01-01 00:00:00Z",
+        "2023-1-01T00:00:00Z",
+        "23-01-01T00:00:00Z",
+        "+2023-01-01T00:00:00Z",
+        "02023-01-01T00:00:00Z",
+        "1234567890-01-01T00:00:00Z",
+        "\u0662023-01-01T00:00:00Z"
+      })
+  void rejectsOtherText(String text) {
+    assertThat(stringOf(text).convertToType(TimestampType)).matches(Err::isError);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "10000-01-01T00:00:00Z",
+        "999999999-12-31T00:00:00.5+01:00",
+        "0000-01-01T00:00:00Z",
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00"
+      })
+  void outOfRange(String text) {
+    assertThat(stringOf(text).convertToType(TimestampType)).isSameAs(errTimestampOutOfRange);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Europe/Berlin", "+01:00", "UTC", "GMT", "Z", "Asia/Kathmandu"})
+  void onlyTheInstantMatters(String zone) {
+    Instant instant = Instant.parse("2019-12-31T23:30:00.5Z");
+    TimestampT utc = timestampOf(instant);
+    TimestampT zoned = timestampOf(instant.atZone(ZoneId.of(zone)));
+
+    assertThat(zoned.equal(utc)).isSameAs(True);
+    assertThat(utc.equal(zoned)).isSameAs(True);
+    assertThat(zoned).isEqualTo(utc).hasSameHashCodeAs(utc);
+    assertThat(zoned.convertToType(StringType)).isEqualTo(utc.convertToType(StringType));
+    // The functions without a time zone use UTC.
+    assertThat(zoned.receive(Overloads.TimeGetFullYear, Overloads.TimestampToYear))
+        .isEqualTo(intOf(2019));
+    assertThat(zoned.receive(Overloads.TimeGetHours, Overloads.TimestampToHours))
+        .isEqualTo(intOf(23));
+    assertThat(zoned.receive(Overloads.TimeGetMinutes, Overloads.TimestampToMinutes))
+        .isEqualTo(intOf(30));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "2023-12-24T12:00:00Z, 0", // Sunday
+    "2023-12-25T12:00:00Z, 1",
+    "2023-12-29T12:00:00Z, 5",
+    "2023-12-30T12:00:00Z, 6"
+  })
+  void daysOfTheWeekStartWithSunday(String text, long expected) {
+    assertThat(
+            timestampOf(text).receive(Overloads.TimeGetDayOfWeek, Overloads.TimestampToDayOfWeek))
+        .isEqualTo(intOf(expected));
+    assertThat(
+            timestampOf(text)
+                .receive(
+                    Overloads.TimeGetDayOfWeek,
+                    Overloads.TimestampToDayOfWeekWithTz,
+                    stringOf("Asia/Tokyo")))
+        .isEqualTo(intOf(expected));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Europe/Berlinn", "Amerca/New_York", "Bogus", "cst"})
+  void unknownTimeZonesAreErrors(String zone) {
+    assertThat(
+            timestampOf("2023-12-24T12:00:00Z")
+                .receive(Overloads.TimeGetHours, Overloads.TimestampToHoursWithTz, stringOf(zone)))
+        .matches(Err::isError);
+  }
+
+  static List<Arguments> hostValues() {
+    TimestampT instant = timestampOf("2020-01-01T00:00:00Z");
+    long millis = ((ZonedDateTime) instant.value()).toInstant().toEpochMilli();
+    return List.of(
+        arguments(new java.sql.Date(millis), instant),
+        arguments(new java.sql.Time(millis), instant),
+        arguments(new java.sql.Timestamp(millis), instant),
+        arguments(new java.util.Date(millis), instant),
+        arguments(Instant.MAX, errTimestampOutOfRange),
+        arguments(Instant.MIN, errTimestampOutOfRange),
+        arguments(
+            Timestamp.newBuilder().setSeconds(Long.MAX_VALUE).build(), errTimestampOutOfRange),
+        arguments(
+            com.google.protobuf.Duration.newBuilder()
+                .setSeconds(Long.MAX_VALUE)
+                .setNanos(Integer.MAX_VALUE)
+                .build(),
+            errDurationOutOfRange));
+  }
+
+  @ParameterizedTest
+  @MethodSource("hostValues")
+  void hostValuesThatJavaTimeCannotRepresent(Object value, Val expected) {
+    Val adapted = DefaultTypeAdapter.Instance.nativeToValue(value);
+    if (expected instanceof Err) {
+      assertThat(adapted).isSameAs(expected);
+    } else {
+      assertThat(adapted).isEqualTo(expected);
+    }
+
+    Env env = Env.newEnv(EnvOption.declarations(Decls.newVar("l", Decls.newListType(Decls.Dyn))));
+    for (String expression : List.of("l == [timestamp(0)]", "l.exists(e, e == timestamp(0))")) {
+      Val result =
+          env.program(env.compile(expression).getAst()).eval(Map.of("l", List.of(value))).getVal();
+      assertThat(result)
+          .describedAs(expression)
+          .isSameAs(expected instanceof Err ? expected : False);
+    }
   }
 }

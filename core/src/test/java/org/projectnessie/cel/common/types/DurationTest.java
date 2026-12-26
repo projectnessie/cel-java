@@ -15,25 +15,34 @@
  */
 package org.projectnessie.cel.common.types;
 
+import static java.time.Duration.ofNanos;
 import static java.time.Duration.ofSeconds;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.DurationT.DurationType;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
+import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
 import static org.projectnessie.cel.common.types.IntT.IntNegOne;
 import static org.projectnessie.cel.common.types.IntT.IntOne;
 import static org.projectnessie.cel.common.types.IntT.IntType;
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.StringType;
+import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.UintT.UintType;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Value;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.common.types.ref.Val;
 
 public class DurationTest {
@@ -51,17 +60,14 @@ public class DurationTest {
     assertThat(durationOf(ofSeconds(Long.MIN_VALUE)).add(durationOf(ofSeconds(-1L))))
         .matches(Err::isError);
 
-    assertThat(
-            durationOf(ofSeconds(Long.MAX_VALUE - 1))
-                .add(durationOf(Duration.ofSeconds(1L)))
-                .equal(durationOf(ofSeconds(Long.MAX_VALUE))))
-        .isSameAs(True);
-
-    assertThat(
-            durationOf(ofSeconds(Long.MIN_VALUE + 1))
-                .add(durationOf(ofSeconds(-1L)))
-                .equal(durationOf(ofSeconds(Long.MIN_VALUE))))
-        .isSameAs(True);
+    assertThat(durationOf(ofNanos(Long.MAX_VALUE - 1)).add(durationOf(ofNanos(1L))).value())
+        .isEqualTo(ofNanos(Long.MAX_VALUE));
+    assertThat(durationOf(ofNanos(Long.MIN_VALUE + 1)).add(durationOf(ofNanos(-1L))).value())
+        .isEqualTo(ofNanos(Long.MIN_VALUE));
+    assertThat(durationOf(ofNanos(Long.MAX_VALUE)).add(durationOf(ofNanos(1L))))
+        .isSameAs(errDurationOutOfRange);
+    assertThat(durationOf(ofNanos(Long.MIN_VALUE)).add(durationOf(ofNanos(-1L))))
+        .isSameAs(errDurationOutOfRange);
   }
 
   @Test
@@ -132,11 +138,9 @@ public class DurationTest {
     Duration want = ofSeconds(-1234, -1);
     assertThat(neg.value()).isEqualTo(want);
     assertThat(durationOf(ofSeconds(Long.MIN_VALUE)).negate()).matches(Err::isError);
-    assertThat(
-            durationOf(ofSeconds(Long.MAX_VALUE))
-                .negate()
-                .equal(durationOf(ofSeconds(Long.MIN_VALUE + 1))))
-        .isSameAs(True);
+    assertThat(durationOf(ofNanos(Long.MAX_VALUE)).negate().value())
+        .isEqualTo(ofNanos(Long.MIN_VALUE + 1));
+    assertThat(durationOf(ofNanos(Long.MIN_VALUE)).negate()).isSameAs(errDurationOutOfRange);
   }
 
   @Test
@@ -179,16 +183,118 @@ public class DurationTest {
     assertThat(durationOf(ofSeconds(Long.MIN_VALUE)).subtract(durationOf(ofSeconds(1L))))
         .matches(Err::isError);
 
-    assertThat(
-            durationOf(ofSeconds(Long.MAX_VALUE - 1))
-                .subtract(durationOf(ofSeconds(-1L)))
-                .equal(durationOf(ofSeconds(Long.MAX_VALUE))))
-        .isSameAs(True);
+    assertThat(durationOf(ofNanos(Long.MAX_VALUE)).subtract(durationOf(ofNanos(-1L))))
+        .isSameAs(errDurationOutOfRange);
+    assertThat(durationOf(ofNanos(Long.MIN_VALUE)).subtract(durationOf(ofNanos(1L))))
+        .isSameAs(errDurationOutOfRange);
+  }
 
-    assertThat(
-            durationOf(ofSeconds(Long.MIN_VALUE + 1))
-                .subtract(durationOf(ofSeconds(1L)))
-                .equal(durationOf(ofSeconds(Long.MIN_VALUE))))
-        .isSameAs(True);
+  @ParameterizedTest
+  @CsvSource({
+    "0, 0s",
+    "-0, 0s",
+    "1h30m, 5400s",
+    "-1h30m, -5400s",
+    "+1h, 3600s",
+    "1.5h, 5400s",
+    "-23.4s, -23.4s",
+    "-0.5s, -0.5s",
+    "1h34us, 3600.000034s",
+    "1m1ms, 60.001s",
+    "1s500ms, 1.5s",
+    "300ms, 0.3s",
+    "5us, 0.000005s",
+    "5\u00b5s, 0.000005s",
+    "5\u03bcs, 0.000005s",
+    "1ns, 0.000000001s",
+    "-1ns, -0.000000001s",
+    "1.000000001s, 1.000000001s",
+    ".5s, 0.5s",
+    "5.s, 5s",
+    "007s, 7s",
+    "1.9999999999s, 1.999999999s",
+    "2562047us, 2.562047s",
+    "9223372036.854775807s, 9223372036.854775807s",
+    "9223372036854775807ns, 9223372036.854775807s",
+    "-9223372036854775808ns, -9223372036.854775808s"
+  })
+  void parseAndPrint(String text, String expected) {
+    Val duration = stringOf(text).convertToType(DurationType);
+    assertThat(duration).isInstanceOf(DurationT.class);
+    assertThat(duration.convertToType(StringType).value()).isEqualTo(expected);
+    assertThat(duration.convertToNative(Value.class).getStringValue()).isEqualTo(expected);
+    // The text is itself a duration.
+    assertThat(stringOf(expected).convertToType(DurationType)).isEqualTo(duration);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "", "-", "+", ".", "s", ".s", "1", "0.5", "00", "1d", "1D", "1H", "1DT2H", "T5s", "PT1s",
+        "1w", "1m-5s", "--1s", " 1s", "1s ", "1 s", "1.2.3s", "1e3s", "1,5s", "1sec", "\u0661s"
+      })
+  void rejectsOtherText(String text) {
+    assertThatThrownBy(() -> durationOf(text)).isInstanceOf(DateTimeException.class);
+    assertThat(stringOf(text).convertToType(DurationType)).matches(Err::isError);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "9223372036854775808ns",
+        "-9223372036854775809ns",
+        "9223372036.854775808s",
+        "2562048h",
+        "-2562048h",
+        "9223372036s1s",
+        "99999999999999999999h",
+        "-99999999999999999999999999999999999999999999h1ns"
+      })
+  void outOfRange(String text) {
+    assertThat(stringOf(text).convertToType(DurationType)).isSameAs(errDurationOutOfRange);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    // duration, hours, minutes, seconds, milliseconds
+    "-1.5s, 0, 0, -1, -500",
+    "-1.234s, 0, 0, -1, -234",
+    "-3599.5s, 0, -59, -3599, -500",
+    "-3600s, -1, -60, -3600, 0",
+    "-0.0005s, 0, 0, 0, 0",
+    "3599.5s, 0, 59, 3599, 500"
+  })
+  void partsAreRoundedTowardZero(
+      String text, long hours, long minutes, long seconds, long milliseconds) {
+    DurationT duration = durationOf(text);
+    assertThat(duration.receive(Overloads.TimeGetHours, Overloads.DurationToHours))
+        .isEqualTo(intOf(hours));
+    assertThat(duration.receive(Overloads.TimeGetMinutes, Overloads.DurationToMinutes))
+        .isEqualTo(intOf(minutes));
+    assertThat(duration.receive(Overloads.TimeGetSeconds, Overloads.DurationToSeconds))
+        .isEqualTo(intOf(seconds));
+    assertThat(duration.receive(Overloads.TimeGetMilliseconds, Overloads.DurationToMilliseconds))
+        .isEqualTo(intOf(milliseconds));
+  }
+
+  @Test
+  void negativeProtobufDuration() {
+    com.google.protobuf.Duration message =
+        com.google.protobuf.Duration.newBuilder().setSeconds(-1).setNanos(-500_000_000).build();
+    DurationT duration = durationOf(message);
+    assertThat(duration.value()).isEqualTo(Duration.ofMillis(-1500));
+    assertThat(duration.convertToNative(com.google.protobuf.Duration.class)).isEqualTo(message);
+  }
+
+  @Test
+  void textDoesNotDependOnTheLocale() {
+    Locale locale = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag("fa-IR-u-nu-arabext"));
+      assertThat(durationOf("90m").convertToType(StringType)).isEqualTo(stringOf("5400s"));
+      assertThat(durationOf("1.5s").convertToType(StringType)).isEqualTo(stringOf("1.5s"));
+    } finally {
+      Locale.setDefault(locale);
+    }
   }
 }

@@ -21,32 +21,67 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 
+import com.google.api.expr.v1alpha1.Constant;
+import com.google.api.expr.v1alpha1.Decl;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.Library;
 import org.projectnessie.cel.ProgramOption;
+import org.projectnessie.cel.RegexEngine;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.MapT;
+import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
+import org.projectnessie.cel.common.types.UnknownT;
+import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
+import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.interpreter.ActivationFunction;
 import org.projectnessie.cel.interpreter.functions.Overload;
 import org.projectnessie.cel.toolstests.Dummy;
 
+@SuppressWarnings("deprecation")
 class ScriptHostTest {
   private static final String AUTHORIZATION_EXPRESSION =
       "resource.service == \"storage.googleapis.com\""
           + " && resource.type == \"storage.googleapis.com/Object\""
           + " && resource.name.startsWith(\"projects/_/buckets/example/objects/reports/\")"
           + " && request.time < timestamp(\"2026-08-01T00:00:00Z\")";
+
+  @Test
+  void checkedPlanningPreservesCrossTypeListMembership() throws Exception {
+    for (String expression : List.of("dyn(1.0) in [1]", "dyn(1) in [1.0]", "dyn(1u) in [1]")) {
+      Script optimized = ScriptHost.newBuilder().build().buildScript(expression).build();
+      Script unoptimized =
+          ScriptHost.newBuilder().disableOptimize().build().buildScript(expression).build();
+      assertThat(optimized.execute(Boolean.class, Map.of())).isTrue();
+      assertThat(unoptimized.execute(Boolean.class, Map.of())).isTrue();
+    }
+    Script mismatch = ScriptHost.newBuilder().build().buildScript("dyn('1') in [1]").build();
+    assertThat(mismatch.execute(Boolean.class, Map.of())).isFalse();
+  }
+
+  @Test
+  void foldedMembershipErrorsAreHandledAtEvaluationTime() throws Exception {
+    ScriptHost host = ScriptHost.newBuilder().build();
+    String membership = "{'k': 1} in [{'k': 1, string(b'k'): 2}]";
+    Script skipped = host.buildScript("true || (" + membership + ")").build();
+    assertThat(skipped.execute(Boolean.class, Map.of())).isTrue();
+
+    Script evaluated = host.buildScript(membership).build();
+    assertThatThrownBy(() -> evaluated.execute(Boolean.class, Map.of()))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessageContaining("repeated key");
+  }
 
   @Test
   void basic() throws Exception {
@@ -125,6 +160,83 @@ class ScriptHostTest {
   }
 
   @Test
+  void optimizationFoldsConstantConversionAtBuildWhileDisableOptimizeDefersIt() throws Exception {
+    AtomicInteger optimizedCalls = new AtomicInteger();
+    Script optimized =
+        ScriptHost.newBuilder()
+            .build()
+            .buildScript("int(\"ignored\")")
+            .withLibraries(new CountingStringToIntLibrary(optimizedCalls))
+            .build();
+
+    assertThat(optimizedCalls).hasValue(1);
+    assertThat(optimized.executeWithActivation(Integer.class, Collections.emptyMap()))
+        .isEqualTo(42);
+    assertThat(optimized.executeWithActivation(Integer.class, Collections.emptyMap()))
+        .isEqualTo(42);
+    assertThat(optimizedCalls).hasValue(1);
+
+    AtomicInteger unoptimizedCalls = new AtomicInteger();
+    Script unoptimized =
+        ScriptHost.newBuilder()
+            .disableOptimize()
+            .build()
+            .buildScript("int(\"ignored\")")
+            .withLibraries(new CountingStringToIntLibrary(unoptimizedCalls))
+            .build();
+
+    assertThat(unoptimizedCalls).hasValue(0);
+    assertThat(unoptimized.executeWithActivation(Integer.class, Collections.emptyMap()))
+        .isEqualTo(42);
+    assertThat(unoptimized.executeWithActivation(Integer.class, Collections.emptyMap()))
+        .isEqualTo(42);
+    assertThat(unoptimizedCalls).hasValue(2);
+  }
+
+  @Test
+  void selectsRegexEngineForAllScripts() throws Exception {
+    Script javaScript =
+        ScriptHost.newBuilder().build().buildScript("'ab'.matches('a(?=b)')").build();
+    assertThat(javaScript.execute(Boolean.class, Map.of())).isTrue();
+
+    ScriptHost re2Host = ScriptHost.newBuilder().regexEngine(RegexEngine.RE2).build();
+    Script portable = re2Host.buildScript("'abc'.matches('b')").build();
+    Script javaOnly = re2Host.buildScript("'ab'.matches('a(?=b)')").build();
+
+    assertThat(portable.execute(Boolean.class, Map.of())).isTrue();
+    assertThatThrownBy(() -> javaOnly.execute(Boolean.class, Map.of()))
+        .isInstanceOf(ScriptExecutionException.class);
+  }
+
+  @Test
+  void keepsTheRegexEngineOfALibrary() throws Exception {
+    Script library =
+        ScriptHost.newBuilder()
+            .build()
+            .buildScript("'ab'.matches('a(?=b)')")
+            .withLibraries(new RegexEngineLibrary())
+            .build();
+    assertThatThrownBy(() -> library.execute(Boolean.class, Map.of()))
+        .isInstanceOf(ScriptExecutionException.class);
+
+    Script host =
+        ScriptHost.newBuilder()
+            .regexEngine(RegexEngine.JAVA)
+            .build()
+            .buildScript("'ab'.matches('a(?=b)')")
+            .withLibraries(new RegexEngineLibrary())
+            .build();
+    assertThat(host.execute(Boolean.class, Map.of())).isTrue();
+  }
+
+  @Test
+  void rejectsNullRegexEngine() {
+    assertThatThrownBy(() -> ScriptHost.newBuilder().regexEngine(null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("regexEngine");
+  }
+
+  @Test
   void execFail() throws Exception {
     ScriptHost scriptHost = ScriptHost.newBuilder().build();
 
@@ -145,6 +257,18 @@ class ScriptHostTest {
         .isInstanceOf(ScriptCreateException.class)
         .hasMessageContaining("Found string \",\"")
         .hasMessageContaining("Was expecting: IDENTIFIER");
+  }
+
+  @Test
+  void skippedConversionErrorsOfDeclaredConstantsDoNotFailBuild() throws Exception {
+    Decl bad =
+        Decls.newConst("bad", Decls.String, Constant.newBuilder().setStringValue("oops").build());
+    for (ScriptHost scriptHost :
+        List.of(
+            ScriptHost.newBuilder().build(), ScriptHost.newBuilder().disableOptimize().build())) {
+      Script script = scriptHost.buildScript("true || int(bad) == 0").withDeclarations(bad).build();
+      assertThat(script.execute(Boolean.class, Map.of())).isTrue();
+    }
   }
 
   @Test
@@ -205,6 +329,60 @@ class ScriptHostTest {
     arguments.put("checkName", checkName);
 
     assertThat(script.executeWithActivation(Boolean.class, arguments)).isTrue();
+  }
+
+  @Test
+  void suppliedRegistryIsSnapshottedAndBuilderTypesAccumulateIdempotently() throws Exception {
+    ProtoTypeRegistry supplied = ProtoTypeRegistry.newEmptyRegistry();
+    ScriptHost host = ScriptHost.newBuilder().registry(supplied).build();
+    String messageType = Dummy.MyPojo.getDescriptor().getFullName();
+
+    for (int i = 0; i < 3; i++) {
+      Script script =
+          host.buildScript("inp.Property1")
+              .withDeclarations(Decls.newVar("inp", Decls.newObjectType(messageType)))
+              .withTypes(Dummy.MyPojo.getDefaultInstance())
+              .build();
+      assertThat(
+              script.executeWithActivation(
+                  String.class,
+                  Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("value").build())))
+          .isEqualTo("value");
+    }
+
+    assertThat(supplied.findType(messageType)).isNull();
+
+    Script scriptWithoutRepeatedType =
+        host.buildScript("inp.Property1")
+            .withDeclarations(Decls.newVar("inp", Decls.newObjectType(messageType)))
+            .build();
+    assertThat(
+            scriptWithoutRepeatedType.executeWithActivation(
+                String.class,
+                Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("accumulated").build())))
+        .isEqualTo("accumulated");
+  }
+
+  @Test
+  void repeatedProtoTypesAreIdempotentForGeneralAndExactRegistries() throws Exception {
+    for (TypeRegistry registry :
+        List.of(ProtoTypeRegistry.newRegistry(), ProtoTypeRegistry.newExactAggregateRegistry())) {
+      ScriptHost host = ScriptHost.newBuilder().registry(registry).build();
+      for (int i = 0; i < 3; i++) {
+        Script script =
+            host.buildScript("inp.Property1")
+                .withDeclarations(
+                    Decls.newVar(
+                        "inp", Decls.newObjectType(Dummy.MyPojo.getDescriptor().getFullName())))
+                .withTypes(Dummy.MyPojo.getDefaultInstance())
+                .build();
+        assertThat(
+                script.executeWithActivation(
+                    String.class,
+                    Map.of("inp", Dummy.MyPojo.newBuilder().setProperty1("value").build())))
+            .isEqualTo("value");
+      }
+    }
   }
 
   @Test
@@ -334,6 +512,25 @@ class ScriptHostTest {
   }
 
   @Test
+  void unknownResultIsReturnedOnlyAsCelValue() throws Exception {
+    Script script =
+        ScriptHost.newBuilder()
+            .build()
+            .buildScript("x")
+            .withDeclarations(Decls.newVar("x", Decls.Int))
+            .build();
+    Map<String, Object> arguments = Collections.singletonMap("x", UnknownT.unknownOf(7));
+
+    assertThat(script.executeWithActivation(Val.class, arguments)).isEqualTo(UnknownT.unknownOf(7));
+    assertThat(script.executeWithActivation(Object.class, arguments))
+        .isEqualTo(UnknownT.unknownOf(7));
+    assertThatThrownBy(() -> script.executeWithActivation(Long.class, arguments))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(
+            "script returned unknown unknown{7}, but expected result type is java.lang.Long");
+  }
+
+  @Test
   void customReceiverFunctionLibrary() throws Exception {
     Script script =
         ScriptHost.newBuilder()
@@ -423,6 +620,31 @@ class ScriptHostTest {
     }
   }
 
+  private static final class CountingStringToIntLibrary implements Library {
+    private final AtomicInteger calls;
+
+    private CountingStringToIntLibrary(AtomicInteger calls) {
+      this.calls = calls;
+    }
+
+    @Override
+    public List<EnvOption> getCompileOptions() {
+      return Collections.emptyList();
+    }
+
+    @Override
+    public List<ProgramOption> getProgramOptions() {
+      return Collections.singletonList(
+          ProgramOption.functions(
+              Overload.unary(
+                  Overloads.StringToInt,
+                  ignored -> {
+                    calls.incrementAndGet();
+                    return IntT.intOf(42);
+                  })));
+    }
+  }
+
   private static final class AttributeLibrary implements Library {
     private final String environment;
 
@@ -497,6 +719,18 @@ class ScriptHostTest {
                     }
                     return stringOf("");
                   })));
+    }
+  }
+
+  private static final class RegexEngineLibrary implements Library {
+    @Override
+    public List<EnvOption> getCompileOptions() {
+      return List.of();
+    }
+
+    @Override
+    public List<ProgramOption> getProgramOptions() {
+      return List.of(ProgramOption.regexEngine(RegexEngine.RE2));
     }
   }
 }

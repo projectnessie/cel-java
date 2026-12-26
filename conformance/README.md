@@ -35,6 +35,12 @@ file/section
 Unmatched skips fail the test suite, so stale skips are visible when upstream
 testdata changes.
 
-Optional CEL-Spec files such as extension libraries, optionals, and type
-deduction are intentionally not enabled by default. Add those separately with
-explicit skip reasoning.
+The list also contains the files for extension libraries, optionals, and type
+deduction. Give a reason for each new skip.
+
+## Evaluation modes
+
+Every selected case runs in several modes: with native evaluation enabled and
+disabled, optimized, with state tracking, exhaustive evaluation, and partial
+evaluation, and with an exact aggregate registry. For an expected error, the
+suite checks only that evaluation fails, not the text of the error.

@@ -17,16 +17,15 @@ package org.projectnessie.cel.interpreter;
 
 import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
-import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
-import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
-import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
+import static org.projectnessie.cel.common.types.NullT.NullValue;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
 import static org.projectnessie.cel.interpreter.Interpretable.calExhaustiveBinaryOpsCost;
 
 import java.util.Objects;
 import java.util.Set;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.ref.TypeAdapter;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -56,17 +55,7 @@ final class EvalSetMembership extends AbstractEval implements Coster {
   /** Eval implements the Interpretable interface method. */
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
-    Val val = arg.eval(ctx);
-    if (isUnknownOrError(val)) {
-      return val;
-    }
-    if (valueSet.isEmpty()) {
-      return False;
-    }
-    if (!val.type().typeName().equals(argTypeName)) {
-      return noSuchOverload(null, Operator.In.id, val);
-    }
-    return valueSet.contains(val) ? True : False;
+    return ConstantSetMembershipSupport.evaluate(arg.eval(ctx), argTypeName, valueSet);
   }
 
   /** Cost implements the Coster interface method. */
@@ -147,14 +136,7 @@ final class EvalWatchAttr implements Coster, InterpretableAttribute, Attribute {
    */
   @Override
   public Attribute addQualifier(AttributeFactory.Qualifier q) {
-    if (q instanceof ConstantQualifierEquator cq) {
-      q = new EvalWatchConstQualEquat(cq, observer, attr.adapter());
-    } else if (q instanceof ConstantQualifier cq) {
-      q = new EvalWatchConstQual(cq, observer, attr.adapter());
-    } else {
-      q = new EvalWatchQual(q, observer, attr.adapter());
-    }
-    attr.addQualifier(q);
+    attr.addQualifier(AbstractEvalWatch.watch(q, observer, attr.adapter()));
     return this;
   }
 
@@ -211,17 +193,26 @@ abstract class AbstractEvalWatch<T extends Qualifier> extends AbstractEval
     this.adapter = Objects.requireNonNull(adapter);
   }
 
+  /** Wraps a qualifier in a watcher that keeps the interfaces used to match unknown patterns. */
+  static Qualifier watch(Qualifier q, EvalObserver observer, TypeAdapter adapter) {
+    if (q instanceof ConstantQualifierEquator cq) {
+      return new EvalWatchConstQualEquat(cq, observer, adapter);
+    }
+    if (q instanceof ConstantQualifier cq) {
+      return new EvalWatchConstQual(cq, observer, adapter);
+    }
+    if (q instanceof Attribute attr) {
+      return new EvalWatchAttrQual(attr, observer, adapter);
+    }
+    return new EvalWatchQual(q, observer, adapter);
+  }
+
   /** Qualify observes the qualification of a object via a value computed at runtime. */
   @Override
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     Object out = delegate.qualify(vars, obj);
-    Val val;
-    if (out != null) {
-      val = adapter.nativeToValue(out);
-    } else {
-      val = newErr(String.format("qualify failed, vars=%s, obj=%s", vars, obj));
-    }
-    observer.observe(id(), val);
+    // A missing element is an error, so a Java null is a CEL null element.
+    observer.observe(id(), out != null ? adapter.nativeToValue(out) : NullValue);
     return out;
   }
 
@@ -282,6 +273,38 @@ final class EvalWatchConstQual extends AbstractEvalWatch<ConstantQualifier>
   @Override
   public String toString() {
     return "EvalWatchConstQual{" + delegate + '}';
+  }
+}
+
+/** Watches a key that is an attribute. It remains an attribute, so that patterns can match it. */
+final class EvalWatchAttrQual extends AbstractEvalWatch<Attribute> implements Attribute {
+  EvalWatchAttrQual(Attribute delegate, EvalObserver observer, TypeAdapter adapter) {
+    super(delegate, observer, adapter);
+  }
+
+  /** Watches the constant qualifier that replaces this key after it has been resolved. */
+  Qualifier watchResolved(Qualifier constant) {
+    return watch(constant, observer, adapter);
+  }
+
+  @Override
+  public Attribute addQualifier(Qualifier q) {
+    return delegate.addQualifier(q);
+  }
+
+  @Override
+  public Object resolve(Activation activation) {
+    return delegate.resolve(activation);
+  }
+
+  @Override
+  public Val eval(Activation activation) {
+    throw new UnsupportedOperationException("WTF?");
+  }
+
+  @Override
+  public String toString() {
+    return "EvalWatchAttrQual{" + delegate + '}';
   }
 }
 
@@ -346,29 +369,11 @@ final class EvalExhaustiveOr extends AbstractEvalLhsRhs {
   }
 
   /** Eval implements the Interpretable interface method. */
-  @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
     Val lVal = lhs.eval(ctx);
     Val rVal = rhs.eval(ctx);
-    if (lVal == True || rVal == True) {
-      return True;
-    }
-    if (lVal == False && rVal == False) {
-      return False;
-    }
-    if (isUnknown(lVal)) {
-      return lVal;
-    }
-    if (isUnknown(rVal)) {
-      return rVal;
-    }
-    // TODO: Combine the errors into a set in the future.
-    // If the left-hand side is non-boolean return it as the error.
-    if (isError(lVal)) {
-      return lVal;
-    }
-    return noSuchOverload(lVal, Operator.LogicalOr.id, rVal);
+    return LogicalValueSupport.combine(lVal, rVal, false);
   }
 
   /** Cost implements the Coster interface method. */
@@ -390,27 +395,11 @@ final class EvalExhaustiveAnd extends AbstractEvalLhsRhs {
   }
 
   /** Eval implements the Interpretable interface method. */
-  @SuppressWarnings("DuplicatedCode")
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
     Val lVal = lhs.eval(ctx);
     Val rVal = rhs.eval(ctx);
-    if (lVal == False || rVal == False) {
-      return False;
-    }
-    if (lVal == True && rVal == True) {
-      return True;
-    }
-    if (isUnknown(lVal)) {
-      return lVal;
-    }
-    if (isUnknown(rVal)) {
-      return rVal;
-    }
-    if (isError(lVal)) {
-      return lVal;
-    }
-    return noSuchOverload(lVal, Operator.LogicalAnd.id, rVal);
+    return LogicalValueSupport.combine(lVal, rVal, true);
   }
 
   /** Cost implements the Coster interface method. */
@@ -440,14 +429,25 @@ final class EvalExhaustiveConditional extends AbstractEval implements Coster {
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
     Val cVal = attr.expr().eval(ctx);
-    Object tVal = attr.truthy().resolve(ctx);
-    Object fVal = attr.falsy().resolve(ctx);
+    // Both branches are evaluated, but only the failure of the selected one matters.
+    Val tVal = evalBranch(attr.truthy(), ctx);
+    Val fVal = evalBranch(attr.falsy(), ctx);
     if (cVal == True) {
-      return adapter.nativeToValue(tVal);
+      return tVal;
     } else if (cVal == False) {
-      return adapter.nativeToValue(fVal);
+      return fVal;
     } else {
       return noSuchOverload(null, Operator.Conditional.id, cVal);
+    }
+  }
+
+  private Val evalBranch(Attribute branch, org.projectnessie.cel.interpreter.Activation ctx) {
+    try {
+      return adapter.nativeToValue(branch.resolve(ctx));
+    } catch (OperationAbortedException e) {
+      throw e;
+    } catch (Exception e) {
+      return newErr(e, e.toString());
     }
   }
 

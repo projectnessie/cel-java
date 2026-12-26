@@ -15,7 +15,6 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.Err.rangeError;
@@ -24,6 +23,7 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.DoubleValue;
@@ -212,17 +212,8 @@ public final class DoubleT extends BaseVal
         return boolOf(NumericComparison.equalDoubleInt(d, other.intValue()));
       case Double:
         return boolOf(NumericComparison.equalDouble(d, other.doubleValue()));
-      case Null:
-      case Bool:
-      case Bytes:
-      case List:
-      case Map:
-      case Object:
-      case String:
-      case Type:
-        return False;
       default:
-        return noSuchOverload(this, "equal", other);
+        return unequal(other);
     }
   }
 

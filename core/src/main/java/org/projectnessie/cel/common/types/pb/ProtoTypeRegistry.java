@@ -20,7 +20,6 @@ import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.BytesT.BytesType;
 import static org.projectnessie.cel.common.types.DoubleT.DoubleType;
 import static org.projectnessie.cel.common.types.DurationT.DurationType;
-import static org.projectnessie.cel.common.types.Err.anyWithEmptyType;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchField;
 import static org.projectnessie.cel.common.types.Err.rangeError;
@@ -38,12 +37,16 @@ import static org.projectnessie.cel.common.types.TimestampT.TimestampType;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
 import static org.projectnessie.cel.common.types.UintT.UintType;
+import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.pb.Db.collectFileDescriptorSet;
 import static org.projectnessie.cel.common.types.pb.Db.newDb;
 import static org.projectnessie.cel.common.types.pb.DefaultTypeAdapter.maybeUnwrapValue;
+import static org.projectnessie.cel.common.types.pb.FileDescription.newFileDescription;
 import static org.projectnessie.cel.common.types.pb.PbObjectT.newObject;
 import static org.projectnessie.cel.common.types.pb.PbTypeDescription.typeNameFromMessage;
-import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.maybeNativeToValue;
+import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unpackAny;
+import static org.projectnessie.cel.common.types.pb.PbTypeDescription.unwrap;
+import static org.projectnessie.cel.common.types.ref.TypeAdapterSupport.standardNativeToValue;
 
 import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.Any;
@@ -58,11 +61,13 @@ import com.google.protobuf.Descriptors.FieldDescriptor.JavaType;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DoubleValue;
 import com.google.protobuf.Duration;
+import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.FloatValue;
 import com.google.protobuf.Int32Value;
 import com.google.protobuf.Int64Value;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.MapEntry;
 import com.google.protobuf.Message;
@@ -72,12 +77,15 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
+import com.google.protobuf.UninitializedMessageException;
 import com.google.protobuf.Value;
 import com.google.protobuf.WireFormat;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +93,8 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -93,37 +103,95 @@ import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.TypeT;
+import org.projectnessie.cel.common.types.Types;
 import org.projectnessie.cel.common.types.UintT;
-import org.projectnessie.cel.common.types.UnknownT;
 import org.projectnessie.cel.common.types.ref.FieldGetter;
 import org.projectnessie.cel.common.types.ref.FieldTester;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import org.projectnessie.cel.common.types.ref.StandardScalarFieldProvider;
+import org.projectnessie.cel.common.types.ref.StandardScalarTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeAdapterSupport;
+import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
+import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
-public final class ProtoTypeRegistry implements TypeRegistry {
+/**
+ * CEL type registry and value adapter for generated and dynamic Protocol Buffer messages.
+ *
+ * <p>A registry supplies protobuf message and enum declarations to the checker, creates protobuf
+ * values for CEL object literals, and adapts protobuf messages for evaluation. {@link
+ * #newRegistry(Message...)} includes CEL standard runtime types and protobuf well-known types. Pass
+ * representative default message instances to register application schemas and their transitive
+ * descriptor dependencies.
+ *
+ * <p>Ordinary application message descriptors initially use {@link
+ * com.google.protobuf.DynamicMessage}; recognized protobuf well-known types use their canonical
+ * generated representations. Registering an application generated message binds that Java
+ * representation for new values and enables generated field access where available. {@link #copy()}
+ * preserves the current binding in independent mutable registry state, so later registration in one
+ * copy does not affect another.
+ *
+ * <p>Complete registration before sharing a registry with concurrent compilation or evaluation
+ * callers. Concurrent evaluation may populate internal field-access caches, but registration and
+ * copying are configuration operations and must not race with other registry access.
+ *
+ * <p>{@link #newExactAggregateRegistry(Message...)} is an explicit optimization contract for
+ * supported protobuf aggregate fields. The ordinary registry remains the general-purpose choice;
+ * callers must not assume that a particular expression or field uses an optimized evaluator.
+ */
+public class ProtoTypeRegistry
+    implements TypeRegistry, StandardScalarTypeAdapter, StandardScalarFieldProvider {
   private static final ProtoTypeRegistry DEFAULT_REGISTRY = newDefaultRegistry();
 
   private final Map<String, org.projectnessie.cel.common.types.ref.Type> revTypeMap;
   private final Map<String, Map<String, FieldType>> fieldTypeCache;
   private final Db pbdb;
 
-  private ProtoTypeRegistry(
-      Map<String, org.projectnessie.cel.common.types.ref.Type> revTypeMap, Db pbdb) {
+  ProtoTypeRegistry(Map<String, org.projectnessie.cel.common.types.ref.Type> revTypeMap, Db pbdb) {
     this.revTypeMap = revTypeMap;
     this.fieldTypeCache = new ConcurrentHashMap<>();
     this.pbdb = pbdb;
   }
 
   /**
-   * NewRegistry accepts a list of proto message instances and returns a type provider which can
-   * create new instances of the provided message or any message that proto depends upon in its
-   * FileDescriptor.
+   * Creates a general-purpose registry and registers the supplied message schemas.
+   *
+   * <p>Each message registers its file descriptor and all transitive file dependencies. The
+   * instances also select the generated or dynamic Java representation used for their message
+   * types.
+   *
+   * @param types representative protobuf messages; an empty array creates a registry containing the
+   *     standard and well-known types
+   * @return an independent mutable registry
+   * @throws NullPointerException if {@code types} or an element is null
    */
   public static ProtoTypeRegistry newRegistry(Message... types) {
     ProtoTypeRegistry p = DEFAULT_REGISTRY.copy();
+    for (Message msgType : types) {
+      p.registerMessage(msgType);
+    }
+    return p;
+  }
+
+  /**
+   * Returns an opt-in protobuf registry whose supported aggregate fields expose certified exact
+   * Java representations.
+   *
+   * <p>The returned registry remains a {@link ProtoTypeRegistry}. Unsupported aggregate fields and
+   * all scalar fields retain the default protobuf behavior. Registration and representation binding
+   * otherwise follow {@link #newRegistry(Message...)}.
+   *
+   * @param types representative protobuf messages to register
+   * @return an independent registry with exact aggregate adaptation enabled
+   * @throws NullPointerException if {@code types} or an element is null
+   */
+  public static TypeRegistry newExactAggregateRegistry(Message... types) {
+    ProtoTypeRegistry p =
+        new ExactProtoTypeRegistry(
+            new HashMap<>(DEFAULT_REGISTRY.revTypeMap), DEFAULT_REGISTRY.pbdb.copy());
     for (Message msgType : types) {
       p.registerMessage(msgType);
     }
@@ -180,27 +248,47 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     return p;
   }
 
-  /** NewEmptyRegistry returns a registry which is completely unconfigured. */
+  /**
+   * Creates a registry without CEL runtime type registrations.
+   *
+   * <p>This advanced factory still has an isolated descriptor database initialized with protobuf
+   * well-known descriptors. Prefer {@link #newRegistry(Message...)} unless building the complete
+   * runtime type catalog explicitly.
+   *
+   * @return an independent mutable registry
+   */
   public static ProtoTypeRegistry newEmptyRegistry() {
     return new ProtoTypeRegistry(new HashMap<>(), newDb());
   }
 
   /**
-   * Copy implements the ref.TypeRegistry interface method which copies the current state of the
-   * registry into its own memory space.
+   * Copies the current registry into independent mutable state.
+   *
+   * <p>The copy retains registered runtime types, descriptors, and current generated/dynamic
+   * representation bindings. Later registrations and field caches are isolated.
+   *
+   * @return an independent registry copy
    */
   @Override
   public ProtoTypeRegistry copy() {
-    return new ProtoTypeRegistry(new HashMap<>(this.revTypeMap), pbdb.copy());
+    return newCopy(new HashMap<>(this.revTypeMap), pbdb.copy());
   }
 
+  ProtoTypeRegistry newCopy(
+      Map<String, org.projectnessie.cel.common.types.ref.Type> copiedTypes, Db copiedDb) {
+    return new ProtoTypeRegistry(copiedTypes, copiedDb);
+  }
+
+  /**
+   * Registers a protobuf message or CEL runtime type.
+   *
+   * @param t a {@link Message} or {@link org.projectnessie.cel.common.types.ref.Type}
+   * @throws RuntimeException if the value has another type
+   * @throws NullPointerException if {@code t} is null
+   */
   @Override
   public void register(Object t) {
     if (t instanceof Message) {
-      Set<FileDescriptor> fds = collectFileDescriptorSet((Message) t);
-      for (FileDescriptor fd : fds) {
-        registerDescriptor(fd);
-      }
       registerMessage((Message) t);
     } else if (t instanceof org.projectnessie.cel.common.types.ref.Type) {
       registerType((org.projectnessie.cel.common.types.ref.Type) t);
@@ -209,6 +297,12 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     }
   }
 
+  /**
+   * Resolves a registered protobuf enum constant.
+   *
+   * @param enumName fully qualified protobuf enum-constant name
+   * @return its numeric value as a CEL integer, or a CEL error if unknown
+   */
   @Override
   public Val enumValue(String enumName) {
     EnumValueDescription enumVal = pbdb.describeEnum(enumName);
@@ -254,7 +348,7 @@ public final class ProtoTypeRegistry implements TypeRegistry {
       return null;
     }
     FieldTester descriptorTester = field::hasField;
-    FieldGetter descriptorGetter = target -> field.getField(target, this);
+    FieldGetter descriptorGetter = descriptorValueGetter(field);
     PbTypeDescription type = pbdb.describeType(messageType);
     FieldGetter generatedGetter = type != null ? GeneratedFieldAccessor.create(type, field) : null;
     FieldGetter objectGetter = generatedGetter;
@@ -274,10 +368,12 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     }
     FieldGetter getter =
         generatedGetter != null
-            ? bindGeneratedGetter(type, field, generatedGetter, tester)
+            ? bindGeneratedGetter(type, field, generatedGetter, tester, descriptorGetter)
             : descriptorGetter;
     FieldGetter optimizedObjectGetter =
-        objectGetter != null ? bindGeneratedGetter(type, field, objectGetter, tester) : null;
+        objectGetter != null
+            ? bindGeneratedGetter(type, field, objectGetter, tester, descriptorGetter)
+            : null;
     return new ProtoFieldType(
         field.checkedType(), tester, getter, generatedTester, optimizedObjectGetter);
   }
@@ -286,7 +382,8 @@ public final class ProtoTypeRegistry implements TypeRegistry {
       PbTypeDescription type,
       FieldDescription field,
       FieldGetter generatedGetter,
-      FieldTester tester) {
+      FieldTester tester,
+      FieldGetter descriptorGetter) {
     Class<?> generatedType = type.reflectType();
     if (field.isWrapper() && !field.descriptor().isRepeated()) {
       return target ->
@@ -296,16 +393,32 @@ public final class ProtoTypeRegistry implements TypeRegistry {
                   : generatedGetter.getFrom(target)
               : field.getField(target, this);
     }
-    if (field.generatedValueNeedsAdaptation()) {
+    UnaryOperator<Object> normalizer = generatedValueNormalizer(field);
+    if (normalizer == null) {
       return target ->
           generatedType.isInstance(target)
-              ? field.adaptGeneratedValue(generatedGetter.getFrom(target), this)
-              : field.getField(target, this);
+              ? generatedGetter.getFrom(target)
+              : descriptorGetter.getFrom(target);
     }
     return target ->
         generatedType.isInstance(target)
-            ? generatedGetter.getFrom(target)
-            : field.getField(target, this);
+            ? normalizer.apply(generatedGetter.getFrom(target))
+            : descriptorGetter.getFrom(target);
+  }
+
+  /**
+   * Returns how values from a field's generated accessor are normalized, or {@code null} when they
+   * are already in their CEL Java representation. Decided once per field, not per read.
+   */
+  UnaryOperator<Object> generatedValueNormalizer(FieldDescription field) {
+    return field.generatedValueNeedsAdaptation()
+        ? value -> field.adaptGeneratedValue(value, this)
+        : null;
+  }
+
+  /** Returns a getter that reads a field through protobuf reflection and normalizes the value. */
+  FieldGetter descriptorValueGetter(FieldDescription field) {
+    return target -> field.getField(target, this);
   }
 
   FieldType findFieldTypeForObjectAccess(
@@ -331,6 +444,12 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     return field;
   }
 
+  /**
+   * Resolves a registered CEL type, protobuf enum constant, or extension identifier.
+   *
+   * @param identName identifier to resolve
+   * @return the runtime type/value, or {@code null} if the identifier is unknown
+   */
   @Override
   public Val findIdent(String identName) {
     org.projectnessie.cel.common.types.ref.Type t = revTypeMap.get(identName);
@@ -347,6 +466,12 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     return null;
   }
 
+  /**
+   * Resolves a registered protobuf message as a checked CEL type value.
+   *
+   * @param typeName fully qualified protobuf message name
+   * @return the checked type value, or {@code null} if the message type is unknown
+   */
   @Override
   public Type findType(String typeName) {
     if (pbdb.describeType(typeName) == null) {
@@ -358,6 +483,18 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     return Type.newBuilder().setType(Type.newBuilder().setMessageType(typeName)).build();
   }
 
+  /**
+   * Constructs a registered protobuf message from CEL field values.
+   *
+   * <p>Field values are converted according to their protobuf descriptors. CEL null clears
+   * supported singular message fields and is pruned from supported repeated/map well-known message
+   * values according to protobuf conversion rules.
+   *
+   * @param typeName fully qualified registered protobuf message name
+   * @param fields protobuf source field names and CEL values
+   * @return the constructed protobuf-backed CEL object, or a CEL error for an unknown type, field,
+   *     or invalid field conversion
+   */
   @Override
   public Val newValue(String typeName, Map<String, Val> fields) {
     PbTypeDescription td = pbdb.describeType(typeName);
@@ -369,7 +506,12 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     if (err != null) {
       return err;
     }
-    Message msg = builder.build();
+    Message msg;
+    try {
+      msg = builder.build();
+    } catch (UninitializedMessageException e) {
+      return newErr(e, "invalid message of type '%s': %s", typeName, e.getMessage());
+    }
     return nativeToValue(msg);
   }
 
@@ -404,10 +546,24 @@ public final class ProtoTypeRegistry implements TypeRegistry {
 
           if (pbDesc.isMapField()) {
             value = toProtoMapStructure(pbDesc, value);
+          } else if (pbDesc.getJavaType() == JavaType.MESSAGE) {
+            if (value instanceof List<?> elements) {
+              List<Object> converted = new ArrayList<>(elements.size());
+              var controller = OperationCheckpoints.currentController();
+              for (Object element : elements) {
+                controller.checkpoint();
+                converted.add(withFieldDescriptor(element, pbDesc));
+              }
+              value = converted;
+            } else {
+              value = withFieldDescriptor(value, pbDesc);
+            }
           }
         }
 
         builder.setField(pbDesc, value);
+      } catch (OperationAbortedException e) {
+        throw e;
       } catch (RuntimeException e) {
         return newErr(e, "invalid value for field '%s': %s", name, e.getMessage());
       }
@@ -423,6 +579,20 @@ public final class ProtoTypeRegistry implements TypeRegistry {
         && value instanceof Lister) {
       return toNativeRepeatedFieldValue((Lister) value, fieldDesc);
     }
+    if (fieldDesc.getType() == FieldDescriptor.Type.UINT32
+        || fieldDesc.getType() == FieldDescriptor.Type.FIXED32) {
+      if (!fieldDesc.isRepeated()) {
+        return toUint32FieldValue(value);
+      }
+      if (value instanceof Lister list) {
+        int size = list.nativeSize();
+        List<Object> converted = new ArrayList<>(size);
+        for (IteratorT it = list.iterator(); it.hasNext() == True; ) {
+          converted.add(toUint32FieldValue(it.next()));
+        }
+        return converted;
+      }
+    }
     return valueToNative(value, field.reflectType());
   }
 
@@ -430,14 +600,42 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     Class<?> elementType = messageNativeType(fieldDesc);
     int size = value.nativeSize();
     List<Object> converted = new ArrayList<>(size);
-    for (int i = 0; i < size; i++) {
-      Val element = value.nativeGetAt(i);
+    var controller = OperationCheckpoints.currentController();
+    for (IteratorT it = value.iterator(); it.hasNext() == True; ) {
+      controller.checkpoint();
+      Val element = it.next();
       if (element == NullT.NullValue && isNullPrunedMessageField(fieldDesc)) {
         continue;
       }
       converted.add(valueToNative(element, elementType));
     }
     return converted;
+  }
+
+  /**
+   * Returns a message value with the descriptor instance of its field. Generated builders reject a
+   * message from another descriptor pool, and dynamic messages with it are never equal to others.
+   * Well-known types keep their generated classes.
+   */
+  private Object withFieldDescriptor(Object value, FieldDescriptor field) {
+    if (field.getJavaType() != JavaType.MESSAGE || !(value instanceof Message message)) {
+      return value;
+    }
+    Descriptor type = field.getMessageType();
+    Descriptor actual = message.getDescriptorForType();
+    if (actual == type
+        || !actual.getFullName().equals(type.getFullName())
+        || Db.isBuiltIn(type.getFile())) {
+      return value;
+    }
+    OperationCheckpoints.beforeAllocation(message.getSerializedSize());
+    try {
+      return DynamicMessage.newBuilder(type)
+          .mergeFrom(message.toByteString(), pbdb.extensionRegistry())
+          .buildPartial();
+    } catch (InvalidProtocolBufferException e) {
+      throw new IllegalArgumentException(e);
+    }
   }
 
   private static boolean isNullClearedField(FieldDescriptor field) {
@@ -473,7 +671,9 @@ public final class ProtoTypeRegistry implements TypeRegistry {
       case "google.protobuf.FloatValue" -> FloatValue.class;
       case "google.protobuf.Int32Value" -> Int32Value.class;
       case "google.protobuf.Int64Value" -> Int64Value.class;
+      case "google.protobuf.ListValue" -> ListValue.class;
       case "google.protobuf.StringValue" -> StringValue.class;
+      case "google.protobuf.Struct" -> Struct.class;
       case "google.protobuf.Timestamp" -> Timestamp.class;
       case "google.protobuf.UInt32Value" -> UInt32Value.class;
       case "google.protobuf.UInt64Value" -> UInt64Value.class;
@@ -493,7 +693,9 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     List<MapEntry<?, ?>> entries = new ArrayList<>(value.nativeSize());
 
     IteratorT iterator = value.iterator();
+    var controller = OperationCheckpoints.currentController();
     while (iterator.hasNext() == True) {
+      controller.checkpoint();
       Val key = iterator.next();
       Val mapValue = value.find(key);
       if (mapValue == NullT.NullValue && isNullPrunedMessageField(valueType)) {
@@ -501,7 +703,8 @@ public final class ProtoTypeRegistry implements TypeRegistry {
       }
 
       Object nativeKey = toNativeMapEntryValue(key, keyType);
-      Object nativeValue = toNativeMapEntryValue(mapValue, valueType);
+      Object nativeValue =
+          withFieldDescriptor(toNativeMapEntryValue(mapValue, valueType), valueType);
       entries.add(
           MapEntry.newDefaultInstance(
               entryType, keyFieldType, nativeKey, valueFieldType, nativeValue));
@@ -515,7 +718,7 @@ public final class ProtoTypeRegistry implements TypeRegistry {
           value instanceof DoubleT ? valueToDouble(value) : valueToNative(value, Double.class);
       case FLOAT -> valueToNative(value, Float.class);
       case INT64, SINT64, SFIXED64 ->
-          value instanceof IntT || value instanceof UintT || value instanceof UnknownT
+          value instanceof IntT || value instanceof UintT
               ? valueToLong(value)
               : valueToNative(value, Long.class);
       case UINT64, FIXED64 -> valueToNative(value, ULong.class).longValue();
@@ -545,6 +748,10 @@ public final class ProtoTypeRegistry implements TypeRegistry {
         : valueToNative(value, Integer.class);
   }
 
+  private Integer toUint32FieldValue(Val value) {
+    return toUnsignedInt(value instanceof IntT ? uintOf(value.intValue()) : value);
+  }
+
   private int toUnsignedInt(Val value) {
     long unsigned = valueToNative(value, ULong.class).longValue();
     if (Long.compareUnsigned(unsigned, 0xffff_ffffL) > 0) {
@@ -566,7 +773,9 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     WireFormat.FieldType valueFieldType = WireFormat.FieldType.valueOf(valueType.getType().name());
     if (value instanceof Map) {
       List newList = new ArrayList();
+      var controller = OperationCheckpoints.currentController();
       for (Map.Entry e : ((Map<?, ?>) value).entrySet()) {
+        controller.checkpoint();
         Object v = e.getValue();
         Object k = e.getKey();
 
@@ -581,6 +790,7 @@ public final class ProtoTypeRegistry implements TypeRegistry {
           if (!(v instanceof Message)) {
             v = valueToNative(nativeToValue(v), messageNativeType(valueType));
           }
+          v = withFieldDescriptor(v, valueType);
         }
 
         MapEntry newEntry =
@@ -605,73 +815,196 @@ public final class ProtoTypeRegistry implements TypeRegistry {
   private Object intToProtoEnumValues(FieldDescription field, Object value) {
     EnumDescriptor enumType = field.descriptor().getEnumType();
     if (value instanceof Number) {
-      int enumValue = ((Number) value).intValue();
-      value = enumType.findValueByNumberCreatingIfUnknown(enumValue);
+      value = enumValue(enumType, value);
     } else if (value instanceof List list) {
       List newList = new ArrayList(list.size());
+      var controller = OperationCheckpoints.currentController();
       for (Object o : list) {
-        int enumValue = ((Number) o).intValue();
-        newList.add(enumType.findValueByNumberCreatingIfUnknown(enumValue));
+        controller.checkpoint();
+        newList.add(enumValue(enumType, o));
       }
       value = newList;
     } else if (value.getClass().isArray()) {
       int l = Array.getLength(value);
       EnumValueDescriptor[] newArr = new EnumValueDescriptor[l];
       for (int i = 0; i < l; i++) {
-        int enumValue = ((Number) Array.get(value, i)).intValue();
-        newArr[i] = enumType.findValueByNumberCreatingIfUnknown(enumValue);
+        newArr[i] = enumValue(enumType, Array.get(value, i));
       }
       value = newArr;
     }
     return value;
   }
 
-  /** RegisterDescriptor registers the contents of a protocol buffer `FileDescriptor`. */
-  public void registerDescriptor(FileDescriptor fileDesc) {
-    FileDescription fd = pbdb.registerDescriptor(fileDesc);
-    registerAllTypes(fd);
-  }
-
-  /** RegisterMessage registers a protocol buffer message and its dependencies. */
-  public void registerMessage(Message message) {
-    FileDescription fd = pbdb.registerMessage(message);
-    fieldTypeCache.remove(typeNameFromMessage(message));
-    registerAllTypes(fd);
-  }
-
-  @Override
-  public void registerType(org.projectnessie.cel.common.types.ref.Type... types) {
-    for (org.projectnessie.cel.common.types.ref.Type t : types) {
-      revTypeMap.put(t.typeName(), t);
+  private static EnumValueDescriptor enumValue(EnumDescriptor enumType, Object number) {
+    long value = ((Number) number).longValue();
+    if (value != (int) value) {
+      throwErrorAsIllegalStateException(rangeError(value, "Java int"));
     }
-    // TODO: generate an error when the type name is registered more than once.
+    return enumType.findValueByNumberCreatingIfUnknown((int) value);
   }
 
   /**
-   * NativeToValue converts various "native" types to ref.Val with this specific implementation
-   * providing support for custom proto-based types.
+   * Registers the contents of a protocol buffer {@link FileDescriptor}.
    *
-   * <p>This method should be the inverse of ref.Val.ConvertToNative.
+   * <p>This method registers declarations in that file only. Use {@link #registerMessage(Message)}
+   * to traverse descriptor dependencies and bind a generated or dynamic message representation.
+   * Repeated equivalent registration is idempotent.
+   *
+   * @param fileDesc descriptor whose declarations to register
+   * @throws IllegalArgumentException if the descriptor declares a runtime type name with a
+   *     conflicting kind or trait set
+   * @throws NullPointerException if {@code fileDesc} is null
+   */
+  public void registerDescriptor(FileDescriptor fileDesc) {
+    Objects.requireNonNull(fileDesc, "fileDesc");
+    FileDescription description = pbdb.registeredDescription(fileDesc);
+    if (description == null) {
+      description = newFileDescription(fileDesc);
+      validateTypeRegistrations(runtimeTypes(description));
+    }
+    registerAllTypes(pbdb.registerDescriptor(fileDesc, description));
+  }
+
+  /**
+   * Registers a protocol buffer message and all of its descriptor dependencies.
+   *
+   * <p>The message's default instance selects its generated or dynamic representation. Registering
+   * the same schema and representation repeatedly is idempotent. Binding a different representation
+   * updates this registry and invalidates the affected field-access cache.
+   *
+   * <p>If the new representation comes from another descriptor pool, this registry also uses the
+   * descriptors of that pool for all types in the files of the message and of its dependencies.
+   * These types then use dynamic messages until their generated messages are registered again.
+   *
+   * @param message representative generated or dynamic message
+   * @throws IllegalArgumentException if the descriptor set declares a runtime type name with a
+   *     conflicting kind or trait set
+   * @throws NullPointerException if {@code message} is null
+   */
+  public void registerMessage(Message message) {
+    Objects.requireNonNull(message, "message");
+    String messageType = typeNameFromMessage(message);
+    PbTypeDescription existingDescription = pbdb.describeType(messageType);
+    Class<?> existingRepresentation =
+        existingDescription != null ? existingDescription.reflectType() : null;
+    Class<?> registeredRepresentation = message.getDefaultInstanceForType().getClass();
+    Set<FileDescriptor> descriptors = collectFileDescriptorSet(message);
+    // Protobuf compares descriptors by identity. The fields and the builder of a message must
+    // therefore come from the same descriptor pool, so another pool replaces the files.
+    boolean replacePool =
+        existingRepresentation != null
+            && existingRepresentation != registeredRepresentation
+            && pbdb.isFromOtherPool(message.getDescriptorForType().getFile());
+    // Build and validate each file not registered yet once, then register those descriptions.
+    Map<FileDescriptor, FileDescription> descriptions = new LinkedHashMap<>();
+    List<org.projectnessie.cel.common.types.ref.Type> runtimeTypes = new ArrayList<>();
+    for (FileDescriptor descriptor : descriptors) {
+      FileDescription description = pbdb.registeredDescription(descriptor);
+      if (description == null || (replacePool && pbdb.isFromOtherPool(descriptor))) {
+        description = newFileDescription(descriptor);
+        runtimeTypes.addAll(runtimeTypes(description));
+      }
+      descriptions.put(descriptor, description);
+    }
+    validateTypeRegistrations(runtimeTypes);
+    for (Map.Entry<FileDescriptor, FileDescription> entry : descriptions.entrySet()) {
+      if (replacePool && pbdb.isFromOtherPool(entry.getKey())) {
+        pbdb.replaceDescriptor(entry.getKey(), entry.getValue());
+      }
+      registerAllTypes(pbdb.registerDescriptor(entry.getKey(), entry.getValue()));
+    }
+    FileDescription fd = pbdb.registerMessage(message);
+    if (replacePool) {
+      fieldTypeCache.clear();
+    } else if (existingRepresentation != registeredRepresentation) {
+      fieldTypeCache.remove(messageType);
+    }
+    registerAllTypes(fd);
+  }
+
+  /**
+   * Registers runtime type definitions by name.
+   *
+   * <p>Equivalent definitions have the same runtime kind and complete trait set and are idempotent.
+   * Conflicting definitions fail before any definition from this call is installed.
+   *
+   * @param types runtime types to register
+   * @throws IllegalArgumentException if a type name has a conflicting runtime kind or trait set
+   * @throws NullPointerException if {@code types} or any element is null
+   */
+  @Override
+  public void registerType(org.projectnessie.cel.common.types.ref.Type... types) {
+    Map<String, org.projectnessie.cel.common.types.ref.Type> additions =
+        validateTypeRegistrations(Arrays.asList(Objects.requireNonNull(types, "types")));
+    revTypeMap.putAll(additions);
+  }
+
+  private Map<String, org.projectnessie.cel.common.types.ref.Type> validateTypeRegistrations(
+      Iterable<org.projectnessie.cel.common.types.ref.Type> types) {
+    Map<String, org.projectnessie.cel.common.types.ref.Type> additions = new LinkedHashMap<>();
+    for (org.projectnessie.cel.common.types.ref.Type input : types) {
+      Objects.requireNonNull(input, "types element");
+      String typeName = Objects.requireNonNull(input.typeName(), "typeName");
+      org.projectnessie.cel.common.types.ref.Type existing = additions.get(typeName);
+      if (existing == null) {
+        existing = revTypeMap.get(typeName);
+      }
+      if (existing == null) {
+        additions.put(typeName, input);
+        continue;
+      }
+      TypeRegistration existingRegistration = TypeRegistration.of(existing);
+      TypeRegistration inputRegistration = TypeRegistration.of(input);
+      if (existingRegistration.typeEnum != inputRegistration.typeEnum) {
+        throw new IllegalArgumentException(
+            String.format(
+                "type registration conflict for '%s': existing kind '%s', input kind '%s'",
+                typeName, existingRegistration.typeEnum, inputRegistration.typeEnum));
+      }
+      if (!existingRegistration.traits.equals(inputRegistration.traits)) {
+        throw new IllegalArgumentException(
+            String.format(
+                "type registration conflict for '%s': existing traits %s, input traits %s",
+                typeName, existingRegistration.traits, inputRegistration.traits));
+      }
+    }
+    return additions;
+  }
+
+  /**
+   * Converts a Java or Protocol Buffer value to a CEL value.
+   *
+   * <p>Registered messages become protobuf-backed CEL objects. Protobuf wrapper, JSON, timestamp,
+   * duration, and {@code Any} messages are unwrapped to their CEL representations where possible.
+   * Unknown protobuf types and unsupported Java inputs produce CEL error values.
+   *
+   * @param value value to adapt
+   * @return the converted CEL value or a CEL error
    */
   @Override
   public Val nativeToValue(Object value) {
     if (value instanceof Message v) {
-      String typeName = typeNameFromMessage(v);
-      if (typeName.isEmpty()) {
-        return anyWithEmptyType();
+      Object payload = unpackAny(pbdb, v);
+      if (!(payload instanceof Message)) {
+        return (Val) payload;
       }
+      v = (Message) payload;
+      String typeName = v.getDescriptorForType().getFullName();
       PbTypeDescription td = pbdb.describeType(typeName);
       if (td == null) {
         return unknownType(typeName);
       }
-      Object unwrapped = td.maybeUnwrap(pbdb, v);
+      Object unwrapped = v == value ? td.maybeUnwrap(pbdb, v) : unwrap(pbdb, v);
+      if (unwrapped instanceof Val val) {
+        return val;
+      }
       if (unwrapped != null) {
         Object further = maybeUnwrapValue(unwrapped);
         if (further != unwrapped) {
           return nativeToValue(further);
         }
 
-        Val val = maybeNativeToValue(this, unwrapped);
+        Val val = standardNativeToValue(this, unwrapped);
         if (val != null) {
           return val;
         }
@@ -730,10 +1063,24 @@ public final class ProtoTypeRegistry implements TypeRegistry {
     return TypeAdapterSupport.nativeToValue(value);
   }
 
+  Db db() {
+    return pbdb;
+  }
+
   void registerAllTypes(FileDescription fd) {
+    List<org.projectnessie.cel.common.types.ref.Type> runtimeTypes = runtimeTypes(fd);
+    registerType(runtimeTypes.toArray(org.projectnessie.cel.common.types.ref.Type[]::new));
+  }
+
+  private static List<org.projectnessie.cel.common.types.ref.Type> runtimeTypes(
+      FileDescription fd) {
+    List<org.projectnessie.cel.common.types.ref.Type> types = new ArrayList<>();
     for (String typeName : fd.getTypeNames()) {
-      registerType(newObjectTypeValue(typeName));
+      org.projectnessie.cel.common.types.ref.Type canonical =
+          Checked.CheckedWellKnowns.containsKey(typeName) ? Types.getTypeByName(typeName) : null;
+      types.add(canonical != null ? canonical : newObjectTypeValue(typeName));
     }
+    return types;
   }
 
   @Override
@@ -756,6 +1103,19 @@ public final class ProtoTypeRegistry implements TypeRegistry {
           generatedTester != null ? new FieldType(type, isSet, getFrom) : null;
       this.objectGetterFieldType =
           objectGetter != null ? new FieldType(type, isSet, objectGetter) : null;
+    }
+  }
+
+  private record TypeRegistration(TypeEnum typeEnum, EnumSet<Trait> traits) {
+    static TypeRegistration of(org.projectnessie.cel.common.types.ref.Type type) {
+      TypeEnum typeEnum = Objects.requireNonNull(type.typeEnum(), "typeEnum");
+      EnumSet<Trait> traits = EnumSet.noneOf(Trait.class);
+      for (Trait trait : Trait.values()) {
+        if (type.hasTrait(trait)) {
+          traits.add(trait);
+        }
+      }
+      return new TypeRegistration(typeEnum, traits);
     }
   }
 

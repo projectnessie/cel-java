@@ -52,11 +52,15 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import org.projectnessie.cel.OperationAbortedException;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.common.ErrorWithLocation;
 import org.projectnessie.cel.common.Errors;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.Source;
 import org.projectnessie.cel.common.operators.Operator;
+import org.projectnessie.cel.internal.OperationCheckpoints;
+import org.projectnessie.cel.internal.OperationController;
 import org.projectnessie.cel.parser.Helper.Balancer;
 import org.projectnessie.cel.parser.ast.ConstantLiteral;
 import org.projectnessie.cel.parser.ast.ExprList;
@@ -66,6 +70,13 @@ import org.projectnessie.cel.parser.ast.ListInitializerList;
 import org.projectnessie.cel.parser.ast.MapInitializerList;
 import org.projectnessie.cel.parser.ast.Start;
 
+/**
+ * Low-level CEL parser.
+ *
+ * <p>Applications normally parse and check source through {@link org.projectnessie.cel.Env}. These
+ * static entry points are useful when a caller needs a parsed protobuf expression, source metadata,
+ * and parse diagnostics without type checking.
+ */
 public final class Parser {
 
   private static final Set<String> reservedIds =
@@ -93,24 +104,30 @@ public final class Parser {
           "while");
 
   private final Options options;
+  private final OperationController controller;
 
+  /** Parses a source with all standard macros enabled. */
   public static ParseResult parseAllMacros(Source source) {
     return parse(Options.builder().macros(AllMacros).build(), source);
   }
 
+  /** Parses a source with exactly the supplied macro set and default resource limits. */
   public static ParseResult parseWithMacros(Source source, List<Macro> macros) {
     return parse(Options.builder().macros(macros).build(), source);
   }
 
+  /** Parses a source using the supplied limits and macro configuration. */
   public static ParseResult parse(Options options, Source source) {
     return new Parser(options).parse(source);
   }
 
   Parser(Options options) {
     this.options = options;
+    this.controller = OperationCheckpoints.currentController();
   }
 
   ParseResult parse(Source source) {
+    controller.checkpointNow(Phase.PARSE);
     Helper helper = new Helper(source);
     Errors errors = new Errors(source);
     Expr expr = null;
@@ -122,13 +139,24 @@ public final class Parser {
           "expression code point size exceeds limit: size: %d, limit %d",
           codePointCount,
           options.getExpressionSizeCodePointLimit());
+    } else if (source.content().isEmpty()) {
+      // The generated parser fails to describe an error in an empty text.
+      errors.syntaxError(endLocation(""), "Unexpected end of input.");
     } else {
       CelGrammarParser parser = new CelGrammarParser(source.description(), source.content());
+      parser.setMaxDepth(options.getMaxRecursionDepth());
       try {
         parser.Start();
+        controller.checkpointNow(Phase.AST_BUILD);
         expr = new AstBuilder(helper, errors).exprVisit(firstExpressionNode(parser.rootNode()));
       } catch (ParseException e) {
-        errors.syntaxError(location(e.getLocation()), e.getMessage());
+        if (e.hitEOF()) {
+          // The parser reports the end of the input at the first line and column.
+          String message = e.getMessage().replace(" at " + e.getLocation().getLocation(), "");
+          errors.syntaxError(endLocation(source.content()), message);
+        } else {
+          errors.syntaxError(location(e.getLocation()), e.getMessage());
+        }
       } catch (RecursionError e) {
         errors.reportError(e, Location.NoLocation, "%s", e.getMessage());
       }
@@ -152,6 +180,12 @@ public final class Parser {
     return root;
   }
 
+  private static Location endLocation(String content) {
+    int line = 1 + (int) content.chars().filter(c -> c == '\n').count();
+    int lineStart = content.lastIndexOf('\n') + 1;
+    return Location.newLocation(line, content.codePointCount(lineStart, content.length()));
+  }
+
   private static Location location(Node node) {
     if (node == null) {
       return Location.NoLocation;
@@ -159,32 +193,47 @@ public final class Parser {
     return Location.newLocation(node.getBeginLine(), node.getBeginColumn() - 1);
   }
 
+  /**
+   * Result of one parse operation.
+   *
+   * <p>If parsing reports errors, {@link #getExpr()} is {@code null}. Source information and the
+   * diagnostic collection remain available in both success and failure cases.
+   */
   public static final class ParseResult {
     private final Expr expr;
     private final Errors errors;
     private final SourceInfo sourceInfo;
 
+    /** Creates a parse result from its expression, diagnostics, and source metadata. */
     public ParseResult(Expr expr, Errors errors, SourceInfo sourceInfo) {
       this.expr = expr;
       this.errors = errors;
       this.sourceInfo = sourceInfo;
     }
 
+    /** Returns the parsed expression, or {@code null} when parsing failed. */
     public Expr getExpr() {
       return expr;
     }
 
+    /** Returns parse diagnostics. */
     public Errors getErrors() {
       return errors;
     }
 
+    /** Returns source metadata collected while parsing. */
     public SourceInfo getSourceInfo() {
       return sourceInfo;
     }
 
+    /** Returns whether parsing produced at least one error diagnostic. */
     public boolean hasErrors() {
       return errors.hasErrors();
     }
+  }
+
+  static RecursionError recursionLimitExceeded(int limit) {
+    return new RecursionError(String.format("expression recursion limit exceeded: %d", limit));
   }
 
   static final class RecursionError extends RuntimeException {
@@ -196,7 +245,12 @@ public final class Parser {
   final class AstBuilder implements CelExprBuilder {
     private final Helper helper;
     private final Errors errors;
+
+    /** Number of the calls of {@link #exprVisit(Node)} that are in progress. */
     private int depth;
+
+    /** Height of the highest operand of the current node that was visited so far. */
+    private int height;
 
     AstBuilder(Helper helper, Errors errors) {
       this.helper = helper;
@@ -204,19 +258,33 @@ public final class Parser {
     }
 
     Expr exprVisit(Node node) {
+      controller.checkpoint(Phase.AST_BUILD);
       if (node == null) {
         return reportError(Location.NoLocation, "unknown parse element encountered: <<nil>>");
       }
-      if (depth >= options.getMaxRecursionDepth()) {
-        throw new RecursionError(
-            String.format(
-                "expression recursion limit exceeded: %d", options.getMaxRecursionDepth()));
-      }
+      int siblingsHeight = height;
+      height = 0;
       depth++;
-      try {
-        return doExprVisit(node);
-      } finally {
-        depth--;
+      checkDepth();
+      Expr expr = doExprVisit(node);
+      depth--;
+      height = Math.max(siblingsHeight, height + 1);
+      return expr;
+    }
+
+    /**
+     * Must be called for each operator after the first one of a chain like {@code a + b + c} or
+     * {@code a.b.c}. The syntax tree of a chain is flat, but its expression is not, because the
+     * result of an operator is an operand of the next one.
+     */
+    private void nextInChain() {
+      height++;
+      checkDepth();
+    }
+
+    private void checkDepth() {
+      if (depth + height > options.getMaxRecursionDepth()) {
+        throw recursionLimitExceeded(options.getMaxRecursionDepth());
       }
     }
 
@@ -276,6 +344,9 @@ public final class Parser {
         Operator op = Operator.find(tokenText(opNode));
         if (op == null) {
           return reportError(opNode, "operator not found");
+        }
+        if (i > 1) {
+          nextInChain();
         }
         long opID = helper.id(opNode);
         Expr rhs = exprVisit(children.get(i + 1));
@@ -377,6 +448,9 @@ public final class Parser {
       Expr operand = exprVisit(children.get(0));
       int i = 1;
       while (i < children.size()) {
+        if (i > 1) {
+          nextInChain();
+        }
         Node op = children.get(i++);
         if (isToken(op, DOT)) {
           if (i >= children.size()) {
@@ -712,7 +786,12 @@ public final class Parser {
 
       ExprHelperImpl eh = new ExprHelperImpl(helper, exprID);
       try {
-        return macro.expander().expand(eh, target, args);
+        controller.checkpointNow(Phase.AST_BUILD);
+        var expanded = macro.expander().expand(eh, target, args);
+        controller.checkpointNow(Phase.AST_BUILD);
+        return expanded;
+      } catch (OperationAbortedException e) {
+        throw e;
       } catch (ErrorWithLocation err) {
         Location loc = err.getLocation();
         if (loc == null) {

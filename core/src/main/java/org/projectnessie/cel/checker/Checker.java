@@ -18,6 +18,7 @@ package org.projectnessie.cel.checker;
 import static org.projectnessie.cel.checker.CheckerEnv.dynElementType;
 import static org.projectnessie.cel.checker.CheckerEnv.getObjectWellKnownType;
 import static org.projectnessie.cel.checker.CheckerEnv.isObjectWellKnownType;
+import static org.projectnessie.cel.checker.Mapping.newLimitedMapping;
 import static org.projectnessie.cel.checker.Mapping.newMapping;
 import static org.projectnessie.cel.checker.Types.isDyn;
 import static org.projectnessie.cel.checker.Types.isDynOrError;
@@ -48,10 +49,13 @@ import com.google.api.expr.v1alpha1.Type.MapType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.projectnessie.cel.OperationAbortedException.Phase;
+import org.projectnessie.cel.checker.Mapping.TypeSizeException;
 import org.projectnessie.cel.checker.Types.Kind;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.Source;
@@ -59,20 +63,34 @@ import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.Err.ErrException;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import org.projectnessie.cel.internal.OperationCheckpoints;
+import org.projectnessie.cel.internal.OperationController;
 import org.projectnessie.cel.parser.Parser.ParseResult;
 
+/**
+ * Low-level CEL type checker.
+ *
+ * <p>Applications normally use {@link org.projectnessie.cel.Env#check(org.projectnessie.cel.Ast)}.
+ * Direct callers must provide a successful parse result and a fully configured {@link CheckerEnv}.
+ * One {@link CheckResult} contains the checked protobuf expression and any type diagnostics.
+ */
 public final class Checker {
 
+  /** Standard CEL declarations installed by a standard checker environment. */
   public static final List<Decl> StandardDeclarations = Standard.makeStandardDeclarations();
 
   private CheckerEnv env;
   private final TypeErrors errors;
-  private Mapping mappings;
+  private final Mapping mappings;
   private int freeTypeVarCounter;
   private final SourceInfo sourceInfo;
+  private final OperationController controller;
   private final Map<Long, Type> types = new HashMap<>();
   private final Map<Long, Reference> references = new HashMap<>();
   private final Map<String, FieldType> fieldTypes = new HashMap<>();
+
+  /** The expression that is being checked. */
+  private long currentId;
 
   private Checker(
       CheckerEnv env,
@@ -85,8 +103,10 @@ public final class Checker {
     this.mappings = mappings;
     this.freeTypeVarCounter = freeTypeVarCounter;
     this.sourceInfo = sourceInfo;
+    this.controller = OperationCheckpoints.currentController();
   }
 
+  /** Result of one low-level type-check operation. */
   public static final class CheckResult {
     private final CheckedExpr expr;
     private final TypeErrors errors;
@@ -96,14 +116,17 @@ public final class Checker {
       this.errors = errors;
     }
 
+    /** Returns the checked expression produced by the checker. */
     public CheckedExpr getCheckedExpr() {
       return expr;
     }
 
+    /** Returns the type-checking diagnostics. */
     public TypeErrors getErrors() {
       return errors;
     }
 
+    /** Returns whether type checking produced at least one error diagnostic. */
     public boolean hasErrors() {
       return errors.hasErrors();
     }
@@ -115,27 +138,33 @@ public final class Checker {
   }
 
   /**
-   * Check performs type checking, giving a typed AST. The input is a ParsedExpr proto and an env
-   * which encapsulates type binding of variables, declarations of built-in functions, descriptions
-   * of protocol buffers, and a registry for errors. Returns a CheckedExpr proto, which might not be
-   * usable if there are errors in the error registry.
+   * Type-checks a successfully parsed expression.
+   *
+   * <p>The checker environment supplies the container, type provider, variables, functions, and
+   * overloads. Callers must inspect {@link CheckResult#hasErrors()} before using the checked
+   * expression to create a program.
+   *
+   * @param parsedExpr successful parse result with a non-null expression
+   * @param source source used to render diagnostics
+   * @param env fully configured checker environment
+   * @return checked expression and diagnostics
    */
   public static CheckResult Check(ParseResult parsedExpr, Source source, CheckerEnv env) {
     TypeErrors errors = new TypeErrors(source);
-    Checker c = new Checker(env, errors, newMapping(), 0, parsedExpr.getSourceInfo());
+    Checker c = new Checker(env, errors, newLimitedMapping(), 0, parsedExpr.getSourceInfo());
 
     Expr.Builder b = parsedExpr.getExpr().toBuilder();
-    c.check(b);
-    Expr e = b.build();
-
-    // Walk over the final type map substituting any type parameters either by their bound value or
-    // by DYN.
     Map<Long, Type> m = new HashMap<>();
-    c.types.forEach((k, v) -> m.put(k, substitute(c.mappings, v, true)));
+    try {
+      c.check(b);
+      c.finalTypes(m);
+    } catch (TypeSizeException e) {
+      errors.reportError(c.locationByID(c.currentId), "%s", e.getMessage());
+    }
 
     CheckedExpr checkedExpr =
         CheckedExpr.newBuilder()
-            .setExpr(e)
+            .setExpr(b)
             .setSourceInfo(parsedExpr.getSourceInfo())
             .putAllTypeMap(m)
             .putAllReferenceMap(c.references)
@@ -144,7 +173,35 @@ public final class Checker {
     return new CheckResult(checkedExpr, errors);
   }
 
+  /**
+   * Walk over the final type map substituting any type parameters either by their bound value or by
+   * DYN.
+   */
+  private void finalTypes(Map<Long, Type> target) {
+    // Many expressions can have the same type, for example all references to a variable.
+    Map<Type, Type> substituted = new IdentityHashMap<>();
+    types.forEach(
+        (id, type) -> {
+          controller.checkpoint(Phase.CHECK);
+          currentId = id;
+          Type finalType = substituted.get(type);
+          if (finalType == null) {
+            finalType = substitute(mappings, type, true);
+            substituted.put(type, finalType);
+          }
+          target.put(id, finalType);
+        });
+  }
+
   void check(Expr.Builder e) {
+    controller.checkpoint(Phase.CHECK);
+    long parentId = currentId;
+    currentId = e.getId();
+    checkExpr(e);
+    currentId = parentId;
+  }
+
+  private void checkExpr(Expr.Builder e) {
     switch (e.getExprKindCase()) {
       case CONST_EXPR:
         Constant literal = e.getConstExpr();
@@ -415,6 +472,7 @@ public final class Checker {
     }
     // Function name not declared, record error.
     errors.undeclaredReference(location(e), env.container.name(), fnName);
+    setType(e, Decls.Error);
   }
 
   private void checkOptionalSelect(Expr.Builder e, Call.Builder call, List<Expr.Builder> args) {
@@ -587,6 +645,7 @@ public final class Checker {
     Decl decl = env.lookupIdent(msgVal.getMessageName());
     if (decl == null) {
       errors.undeclaredReference(location(e), env.container.name(), msgVal.getMessageName());
+      setType(e, Decls.Error);
       return;
     }
     // Ensure the type name is fully qualified in the AST.
@@ -704,7 +763,11 @@ public final class Checker {
     env = env.enterScope();
     env.add(Decls.newVar(comp.getIterVar(), varType));
     if (!comp.getIterVar2().isEmpty()) {
-      env.add(Decls.newVar(comp.getIterVar2(), var2Type));
+      if (comp.getIterVar2().equals(comp.getIterVar())) {
+        errors.reportError(location(e), "duplicate variable name: %s", comp.getIterVar2());
+      } else {
+        env.add(Decls.newVar(comp.getIterVar2(), var2Type));
+      }
     }
     // Check the variable references in the condition and step.
     check(comp.getLoopConditionBuilder());
@@ -745,23 +808,11 @@ public final class Checker {
   }
 
   boolean isAssignable(Type t1, Type t2) {
-    Mapping subs = Types.isAssignable(mappings, t1, t2);
-    if (subs != null) {
-      mappings = subs;
-      return true;
-    }
-
-    return false;
+    return Types.isAssignable(mappings, t1, t2);
   }
 
   boolean isAssignableList(List<Type> l1, List<Type> l2) {
-    Mapping subs = Types.isAssignableList(mappings, l1, l2);
-    if (subs != null) {
-      mappings = subs;
-      return true;
-    }
-
-    return false;
+    return Types.isAssignableList(mappings, l1, l2);
   }
 
   FieldType lookupFieldType(Location l, String messageType, String fieldName) {
@@ -888,7 +939,7 @@ public final class Checker {
     if (offset != null) {
       int col = offset;
       for (Integer lineOffset : sourceInfo.getLineOffsetsList()) {
-        if (lineOffset < offset) {
+        if (lineOffset <= offset) {
           line++;
           col = offset - lineOffset;
         } else {

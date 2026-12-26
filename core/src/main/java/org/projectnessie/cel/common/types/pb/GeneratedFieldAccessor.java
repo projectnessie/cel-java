@@ -187,11 +187,14 @@ final class GeneratedFieldAccessor {
             : expected.equals(actualValue);
       }
 
+      Object unset = getter.invoke(zero);
       builder.setField(descriptor, expected);
       Object actual = getter.invoke(builder.buildPartial());
-      return descriptor.getType() == FieldDescriptor.Type.ENUM
-          ? actual.equals(((EnumValueDescriptor) expected).getNumber())
-          : expected.equals(actual);
+      if (descriptor.getType() == FieldDescriptor.Type.ENUM) {
+        expected = ((EnumValueDescriptor) expected).getNumber();
+      }
+      // The getter of another field can return the expected value as its default.
+      return expected.equals(actual) && !expected.equals(unset);
     } catch (Throwable e) {
       return false;
     }
@@ -214,7 +217,7 @@ final class GeneratedFieldAccessor {
   private static Object validationValue(
       FieldDescriptor descriptor, Message.Builder containingBuilder) {
     return switch (descriptor.getType()) {
-      case BOOL -> true;
+      case BOOL -> descriptor.isRepeated() || !(boolean) descriptor.getDefaultValue();
       case STRING -> "cel_generated_field_accessor";
       case BYTES -> ByteString.copyFromUtf8("cel_generated_field_accessor");
       case INT32, SINT32, SFIXED32, UINT32, FIXED32 -> 0x51a7;
@@ -223,7 +226,14 @@ final class GeneratedFieldAccessor {
       case DOUBLE -> 123.25d;
       case ENUM -> {
         List<EnumValueDescriptor> values = descriptor.getEnumType().getValues();
-        yield values.get(Math.min(1, values.size() - 1));
+        int unset =
+            descriptor.isRepeated()
+                ? 0
+                : ((EnumValueDescriptor) descriptor.getDefaultValue()).getNumber();
+        yield values.stream()
+            .filter(value -> value.getNumber() != unset)
+            .findFirst()
+            .orElse(values.get(0));
       }
       case MESSAGE -> nonDefaultMessage(containingBuilder.newBuilderForField(descriptor));
       default -> null;

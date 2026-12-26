@@ -20,23 +20,35 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
+import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.MapT.newMaybeWrappedMap;
 import static org.projectnessie.cel.common.types.NullT.NullValue;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EnvOption;
+import org.projectnessie.cel.EvalOption;
+import org.projectnessie.cel.Library;
+import org.projectnessie.cel.OperationAbortedException;
+import org.projectnessie.cel.Program;
+import org.projectnessie.cel.ProgramOption;
+import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.ObjectT;
@@ -45,10 +57,43 @@ import org.projectnessie.cel.common.types.ref.TypeRegistry;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.types.jackson3.types.AnEnum;
 import org.projectnessie.cel.types.jackson3.types.CollectionsObject;
+import org.projectnessie.cel.types.jackson3.types.EnumWithConstantBody;
 import org.projectnessie.cel.types.jackson3.types.MetaTest;
 import org.projectnessie.cel.types.jackson3.types.RefVariantB;
 
 class Jackson3RegistryTest {
+  @Test
+  void registeredObjectsConvertWithoutTheRegistryLock() throws Exception {
+    TypeRegistry registry = Jackson3Registry.newRegistry();
+    registry.register(CollectionsObject.class);
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      // Hold the monitor that type discovery synchronizes on, as a concurrent discovery would.
+      Future<?> holder =
+          executor.submit(
+              () -> {
+                synchronized (registry) {
+                  locked.countDown();
+                  release.await();
+                }
+                return null;
+              });
+      assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<Val> converted =
+          executor.submit(() -> registry.nativeToValue(new CollectionsObject()));
+
+      assertThat(converted.get(10, TimeUnit.SECONDS)).isInstanceOf(ObjectT.class);
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
   @Test
   void nessieBranch() {
     TypeRegistry reg = Jackson3Registry.newRegistry();
@@ -180,7 +225,7 @@ class Jackson3RegistryTest {
   void copy() {
     Jackson3Registry reg = (Jackson3Registry) Jackson3Registry.newRegistry();
     reg.register(CollectionsObject.class);
-    reg.enumDescription(AnEnum.class);
+    reg.register(AnEnum.class);
 
     Jackson3Registry copy = (Jackson3Registry) reg.copy();
     assertThat(copy).isNotSameAs(reg);
@@ -196,6 +241,27 @@ class Jackson3RegistryTest {
     reg.nativeToValue(refVariantB);
     assertThat(reg.findType(refVariantB.getClass().getName())).isNotNull();
     assertThat(copy.findType(refVariantB.getClass().getName())).isNull();
+  }
+
+  @Test
+  void registerStandaloneEnum() {
+    TypeRegistry registry = Jackson3Registry.newRegistry();
+    registry.register(AnEnum.class);
+
+    String enumValueName = AnEnum.class.getName() + "." + AnEnum.ENUM_VALUE_2.name();
+    assertThat(registry.findIdent(enumValueName)).isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+    assertThat(registry.enumValue(enumValueName)).isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+    assertThat(registry.nativeToValue(AnEnum.ENUM_VALUE_2))
+        .isEqualTo(intOf(AnEnum.ENUM_VALUE_2.ordinal()));
+
+    TypeRegistry exactRegistry = Jackson3Registry.newExactAggregateRegistry();
+    exactRegistry.register(EnumWithConstantBody.SPECIAL);
+    String constantBodyValueName =
+        EnumWithConstantBody.class.getName() + "." + EnumWithConstantBody.SPECIAL.name();
+    assertThat(exactRegistry.findIdent(constantBodyValueName))
+        .isEqualTo(intOf(EnumWithConstantBody.SPECIAL.ordinal()));
+    assertThat(exactRegistry.nativeToValue(EnumWithConstantBody.SPECIAL))
+        .isEqualTo(intOf(EnumWithConstantBody.SPECIAL.ordinal()));
   }
 
   @Test
@@ -265,6 +331,186 @@ class Jackson3RegistryTest {
           .isNotNull();
     } finally {
       executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void selectsFieldsOfObjectsInOptionals() {
+    for (TypeRegistry registry : registries()) {
+      OptionalBeans input = new OptionalBeans();
+      input.bean = Optional.of(new Item());
+      input.beans = List.of(Optional.of(new Item()));
+      input.beansByName = Map.of("a", Optional.of(new Item()));
+      for (String expression :
+          List.of(
+              "x.bean.name == 'v'",
+              "has(x.bean.name)",
+              "x.bean.numbers[0] == 1",
+              "x.beans[0].name == 'v'",
+              "x.beans.all(b, b.name == 'v')",
+              "x.beansByName.a.name == 'v'",
+              "x.beansByName['a'].numbers[0] == 1",
+              "dyn(x.bean).name == 'v'")) {
+        assertEveryPlan(registry, OptionalBeans.class, expression, input, BoolT.True);
+      }
+      input.bean = Optional.empty();
+      assertEveryPlan(registry, OptionalBeans.class, "x.bean == null", input, BoolT.True);
+      assertEveryPlan(
+          registry, OptionalBeans.class, "x.bean.name == 'v' || true", input, BoolT.True);
+    }
+  }
+
+  @Test
+  void resolvesStandardTypeNames() {
+    for (TypeRegistry registry : registries()) {
+      for (String expression :
+          List.of(
+              "type(1) == int",
+              "type(1u) == uint",
+              "type(true) == bool",
+              "type(1.0) == double",
+              "type('') == string",
+              "type(b'') == bytes",
+              "type([]) == list",
+              "type({}) == map",
+              "type(int) == type",
+              "type(null) == null_type",
+              "type(x.name) in [int, string]")) {
+        assertEveryPlan(registry, Item.class, expression, new Item(), BoolT.True);
+      }
+      assertThat(registry.findIdent("no_such_type")).isNull();
+    }
+  }
+
+  @Test
+  void objectsThatJacksonCannotDescribeAreErrors() {
+    for (TypeRegistry registry : registries()) {
+      AnyValues input = new AnyValues();
+      input.values = List.of(1, new Conflicting());
+      assertThat(registry.nativeToValue(new Conflicting()))
+          .isInstanceOf(Err.class)
+          .asString()
+          .contains(Conflicting.class.getName());
+      for (String expression :
+          List.of("5 in x.values || true", "x.values.exists(v, v == 'a') || true")) {
+        assertEveryPlan(registry, AnyValues.class, expression, input, BoolT.True);
+      }
+    }
+  }
+
+  @Test
+  void abortsAndJvmErrorsInsideGettersAreNotErrors() {
+    for (TypeRegistry registry : registries()) {
+      Env env =
+          Env.newCustomEnv(
+              registry,
+              List.of(
+                  Library.StdLib(),
+                  EnvOption.types(FailingGetters.class),
+                  EnvOption.declarations(
+                      Decls.newVar("x", Decls.newObjectType(FailingGetters.class.getName())))));
+      for (EvalOption option :
+          List.of(
+              EvalOption.OptOptimize, EvalOption.OptDisableNativeEval, EvalOption.OptTrackState)) {
+        for (String expression :
+            List.of("x.aborted || true", "[x].exists(y, y.aborted) || true", "dyn(x).aborted")) {
+          Program program =
+              env.program(env.compile(expression).getAst(), ProgramOption.evalOptions(option));
+          assertThatThrownBy(() -> program.eval(Map.of("x", new FailingGetters())))
+              .as("%s with %s", expression, option)
+              .isInstanceOf(OperationAbortedException.class);
+        }
+        Program program =
+            env.program(
+                env.compile("x.assertion || true").getAst(), ProgramOption.evalOptions(option));
+        assertThatThrownBy(() -> program.eval(Map.of("x", new FailingGetters())))
+            .as("%s", option)
+            .isInstanceOf(AssertionError.class)
+            .hasMessage("failed");
+        // Other exceptions are CEL errors.
+        assertThat(
+                env.program(
+                        env.compile("x.exception || true").getAst(),
+                        ProgramOption.evalOptions(option))
+                    .eval(Map.of("x", new FailingGetters()))
+                    .getVal())
+            .isEqualTo(BoolT.True);
+      }
+    }
+  }
+
+  private static List<TypeRegistry> registries() {
+    return List.of(Jackson3Registry.newRegistry(), Jackson3Registry.newExactAggregateRegistry());
+  }
+
+  private static void assertEveryPlan(
+      TypeRegistry registry, Class<?> type, String expression, Object input, Val expected) {
+    Env env =
+        Env.newCustomEnv(
+            registry,
+            List.of(
+                Library.StdLib(),
+                EnvOption.types(type),
+                EnvOption.declarations(Decls.newVar("x", Decls.newObjectType(type.getName())))));
+    var compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).as(compiled.getIssues().toString()).isFalse();
+    for (EvalOption option :
+        List.of(
+            EvalOption.OptOptimize,
+            EvalOption.OptDisableNativeEval,
+            EvalOption.OptPartialEval,
+            EvalOption.OptTrackState,
+            EvalOption.OptExhaustiveEval)) {
+      assertThat(
+              env.program(compiled.getAst(), ProgramOption.evalOptions(option))
+                  .eval(Map.of("x", input))
+                  .getVal())
+          .as("%s with %s and %s", expression, option, registry.getClass().getSimpleName())
+          .isEqualTo(expected);
+    }
+  }
+
+  public static final class Item {
+    public String name = "v";
+    public List<Long> numbers = List.of(1L);
+  }
+
+  public static final class OptionalBeans {
+    public Optional<Item> bean;
+    public List<Optional<Item>> beans;
+    public Map<String, Optional<Item>> beansByName;
+  }
+
+  public static final class AnyValues {
+    public List<Object> values;
+  }
+
+  public static final class Conflicting {
+    @JsonProperty("same")
+    public String getOne() {
+      return "1";
+    }
+
+    @JsonProperty("same")
+    public String getTwo() {
+      return "2";
+    }
+  }
+
+  public static final class FailingGetters {
+    public boolean isAborted() {
+      Env env = Env.newEnv();
+      var evaluation = env.program(env.compile("true").getAst()).evalCancelable(Map.of());
+      evaluation.cancel();
+      return evaluation.eval().getVal() == BoolT.True;
+    }
+
+    public boolean isAssertion() {
+      throw new AssertionError("failed");
+    }
+
+    public boolean isException() {
+      throw new IllegalStateException("failed");
     }
   }
 }

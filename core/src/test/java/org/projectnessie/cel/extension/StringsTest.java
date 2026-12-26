@@ -18,13 +18,18 @@ package org.projectnessie.cel.extension;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.*;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env;
+import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.Library;
 import org.projectnessie.cel.Program;
+import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.pb.ProtoTypeRegistry;
@@ -43,15 +48,7 @@ public class StringsTest {
         new TestData("'tacocat'.charAt(3) == 'o'"),
         new TestData("'tacocat'.charAt(7) == ''"),
         new TestData("'©αT'.charAt(0) == '©' && '©αT'.charAt(1) == 'α' && '©αT'.charAt(2) == 'T'"),
-        new TestData(
-            "'tacocat'.charAt(30) == ''",
-            "String index out of range: 30",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(18, "Index 30 out of bounds for length 7");
-              }
-            }),
+        new TestData("'tacocat'.charAt(30) == ''", "String index out of range: 30"),
         new TestData("'tacocat'.indexOf('') == 0"),
         new TestData("'tacocat'.indexOf('ac') == 1"),
         new TestData("'tacocat'.indexOf('none') == -1"),
@@ -115,6 +112,46 @@ public class StringsTest {
         new TestData("strings.quote(\"printable unicode😀\") == \"\\\"printable unicode😀\\\"\""),
         new TestData("'Ta©oCαt'.reverse() == 'tαCo©aT'"),
         new TestData("\"%d %s %.0f\".format([1, \"two\", 2.5]) == \"1 two 2\""),
+        new TestData("size(\"%.100f\".format([0.5])) == 102"),
+        new TestData("size(\"%.00100e\".format([0.5])) == 106"),
+        new TestData("\"%s\".format([2.0]) == '2'"),
+        new TestData("\"%s\".format([-2.5]) == '-2.5'"),
+        new TestData("\"%s\".format([0.1]) == '0.1'"),
+        new TestData("\"%s\".format([-0.0]) == '-0'"),
+        new TestData("\"%s\".format([1e21]) == '1000000000000000000000'"),
+        new TestData("\"%s\".format([1.5e-7]) == '0.00000015'"),
+        new TestData("\"%s\".format([100.0]) == '100'"),
+        new TestData("\"%s\".format([[1.0, {'x': 1e3}]]) == '[1, {x: 1000}]'"),
+        new TestData("\"%f\".format([18446744073709551615u]) == '18446744073709551616.000000'"),
+        new TestData("\"%f\".format([9223372036854775807]) == '9223372036854775808.000000'"),
+        new TestData("\"%.2f\".format([2.675]) == '2.67'"),
+        new TestData("\"%.2f\".format([1.005]) == '1.00'"),
+        new TestData("\"%.0f\".format([0.5]) == '0'"),
+        new TestData("\"%.0f\".format([1.5]) == '2'"),
+        new TestData("\"%.1f\".format([0.25]) == '0.2'"),
+        new TestData("\"%f\".format([-0.0]) == '-0.000000'"),
+        new TestData("\"%.2f\".format([-0.001]) == '-0.00'"),
+        new TestData("\"%.20f\".format([0.1]) == '0.10000000000000000555'"),
+        new TestData("\"%e\".format([18446744073709551615u]) == '1.844674e+19'"),
+        new TestData("\"%.17e\".format([2007761364.0]) == '2.00776136400000000e+09'"),
+        new TestData("\"%e\".format([0.0]) == '0.000000e+00'"),
+        new TestData("\"%e\".format([-1234.5678]) == '-1.234568e+03'"),
+        new TestData("\"%.0e\".format([2.5]) == '2e+00'"),
+        new TestData("\"%.2e\".format([1.125]) == '1.12e+00'"),
+        new TestData("\"%.2e\".format([1.005]) == '1.00e+00'"),
+        new TestData("\"%.3e\".format([9.9996]) == '1.000e+01'"),
+        new TestData("\"%e\".format([5e-324]) == '4.940656e-324'"),
+        new TestData("\"%.2e\".format([-12]) == '-1.20e+01'"),
+        new TestData("\"%x\".format([-30]) == '-1e'"),
+        new TestData("\"%X\".format([-30]) == '-1E'"),
+        new TestData("\"%b\".format([-5]) == '-101'"),
+        new TestData("\"%o\".format([-9]) == '-11'"),
+        new TestData("\"%x\".format([-9223372036854775807 - 1]) == '-8000000000000000'"),
+        new TestData("\"%x\".format([18446744073709551615u]) == 'ffffffffffffffff'"),
+        new TestData("\"%b\".format([5]) == '101'"),
+        new TestData("\"%o\".format([18446744073709551615u]) == '1777777777777777777777'"),
+        new TestData("\"%s\".format([{'a': 1, 'a b': 2, 'a!': 3}]) == '{a: 1, a b: 2, a!: 3}'"),
+        new TestData("\"%s\".format([{'b': 1.0, 'a': 2.0}]) == '{a: 2, b: 1}'"),
         new TestData("\"%x\".format([\"Hello world!\"]) == \"48656c6c6f20776f726c6421\""),
         new TestData("\"%s\".format([[\"abc\", 3.14, null]]) == \"[abc, 3.14, null]\""),
 
@@ -122,26 +159,8 @@ public class StringsTest {
         new TestData("'tacocat'.indexOf('a', 30) == -1", "String index out of range: 30"),
         new TestData("'tacocat'.lastIndexOf('a', -1) == -1", "String index out of range: -1"),
         new TestData("'tacocat'.lastIndexOf('a', 30) == -1", "String index out of range: 30"),
-        new TestData(
-            "\"tacocat\".substring(40) == \"cat\"",
-            "String index out of range: -33",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(14, "begin 40, end 7, length 7");
-                put(18, "Range [40, 7) out of bounds for length 7");
-              }
-            }),
-        new TestData(
-            "\"tacocat\".substring(-1) == \"cat\"",
-            "String index out of range: -1",
-            false,
-            new TreeMap<Integer, String>(Collections.reverseOrder()) {
-              {
-                put(14, "begin -1, end 7, length 7");
-                put(18, "Range [-1, 7) out of bounds for length 7");
-              }
-            }),
+        new TestData("\"tacocat\".substring(40) == \"cat\"", "String index out of range: 40"),
+        new TestData("\"tacocat\".substring(-1) == \"cat\"", "String index out of range: -1"),
         new TestData("\"tacocat\".substring(1, 50) == \"cat\"", "String index out of range: 50"),
         new TestData("\"tacocat\".substring(49, 50) == \"cat\"", "String index out of range: 49"),
         new TestData(
@@ -184,7 +203,16 @@ public class StringsTest {
         new TestData("\"tacocat\".substring(0, false) == \"\"", "no matching overload", true),
         new TestData(
             "\"%a\".format([1])",
-            "could not parse formatting clause: unrecognized formatting clause \"a\""));
+            "could not parse formatting clause: unrecognized formatting clause \"a\""),
+        new TestData(
+            "\"%.101f\".format([0.1])",
+            "could not parse formatting clause: precision exceeds the maximum of 100"),
+        new TestData(
+            "\"%.99999999999e\".format([0.1])",
+            "could not parse formatting clause: precision exceeds the maximum of 100"),
+        new TestData(
+            "\"%.\u0661f\".format([0.1])",
+            "could not parse formatting clause: malformed precision"));
   }
 
   @Test
@@ -233,6 +261,77 @@ public class StringsTest {
         .isEqualTo(new String[] {"A", " ", "B", " ", "C"});
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        // Indexes count code points.
+        "'a😀b'.charAt(1) == '😀' && 'a😀b'.charAt(2) == 'b' && 'a😀b'.charAt(3) == ''",
+        "'a😀b'.indexOf('b') == 2 && 'a😀b😀b'.indexOf('b', 3) == 4",
+        "'a😀b'.indexOf('') == 0 && 'a😀b'.indexOf('', 2) == 2 && 'a😀b'.indexOf('', 3) == 3",
+        "'a😀b'.lastIndexOf('b') == 2 && 'a😀b😀b'.lastIndexOf('b', 3) == 2",
+        "'a😀b'.lastIndexOf('') == 3",
+        "'a😀b'.substring(1) == '😀b' && 'a😀b'.substring(3) == ''",
+        "'a😀b'.substring(1, 2) == '😀' && 'a😀b'.substring(0, 'a😀b'.size()) == 'a😀b'",
+        // An empty string is found around code points.
+        "'a😀b'.replace('', '-') == '-a-😀-b-'",
+        "'a😀b'.replace('', '-', 2) == '-a-😀b' && 'a😀b'.replace('', '-', 4) == '-a-😀-b-'",
+        "''.replace('', '-') == '-' && ''.replace('', '-', 1) == '-'",
+        "'a😀b'.split('') == ['a', '😀', 'b'] && 'a😀b'.split('', 2) == ['a', '😀b']",
+        "''.split('') == [] && ''.split('', 1) == [] && ''.split(',') == ['']",
+        // Empty strings at the end are kept.
+        "'a,b,,'.split(',') == ['a', 'b', '', ''] && ',,'.split(',') == ['', '', '']",
+        "'a,b,,'.split(',', -1) == 'a,b,,'.split(',')",
+        "'a,b,,'.split(',', 3) == ['a', 'b', ','] && 'ab'.split('b', 2) == ['a', '']",
+        // Lists of all kinds can be joined.
+        "['a', 'b'].map(x, x + 'x').join('-') == 'ax-bx'",
+        "['a', 'b'].filter(x, x != 'a').join() == 'b'",
+        "(['a'] + ['b', 'c']).join('-') == 'a-b-c'",
+        "'a,b'.split(',').join('-') == 'a-b'",
+        "[].join('-') == ''",
+        "l.join('-') == 'a-b' && l.join() == 'ab'",
+        "a.join('-') == 'a-b' && a.join() == 'ab'"
+      })
+  void codePointsAndLists(String expression) {
+    assertThat(evalWithLists(expression)).isSameAs(BoolT.True);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "'a😀b'.charAt(4)",
+        "'a😀b'.charAt(-1)",
+        "'a😀b'.indexOf('a', 4)",
+        "'a😀b'.lastIndexOf('a', 4)",
+        "'a😀b'.substring(4)",
+        "'a😀b'.substring(0, 4)",
+        "'a😀b'.substring(2, 1)",
+        "mixed.join()",
+        "mixed.join('-')",
+        "['a', string(1 / 0)].join('-')"
+      })
+  void codePointsAndListsErrors(String expression) {
+    assertThat(evalWithLists(expression)).isInstanceOf(Err.class);
+  }
+
+  private static Val evalWithLists(String expression) {
+    Env env =
+        Env.newEnv(
+            StringsLib.strings(),
+            EnvOption.declarations(
+                Decls.newVar("l", Decls.newListType(Decls.String)),
+                Decls.newVar("a", Decls.newListType(Decls.String)),
+                Decls.newVar("mixed", Decls.newListType(Decls.String))));
+    Env.AstIssuesTuple compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).describedAs("%s", compiled.getIssues()).isFalse();
+    return env.program(compiled.getAst())
+        .eval(
+            Map.of(
+                "l", List.of("a", "b"),
+                "a", new String[] {"a", "b"},
+                "mixed", List.of("a", 1L)))
+        .getVal();
+  }
+
   private static void testExpression(TestData testData) {
     Env env =
         Env.newCustomEnv(
@@ -265,7 +364,6 @@ public class StringsTest {
     private final String expression;
     private final String err;
     private final boolean parseOnly;
-    private final Map<Integer, String> versionedErrs;
 
     TestData(String expression) {
       this(expression, null);
@@ -276,14 +374,9 @@ public class StringsTest {
     }
 
     TestData(String expression, String err, boolean parseOnly) {
-      this(expression, err, parseOnly, null);
-    }
-
-    TestData(String expression, String err, boolean parseOnly, Map<Integer, String> versionedErrs) {
       this.expression = expression;
       this.err = err;
       this.parseOnly = parseOnly;
-      this.versionedErrs = versionedErrs;
     }
 
     public String getExpression() {
@@ -291,22 +384,6 @@ public class StringsTest {
     }
 
     public String getErr() {
-      // java 14 has different exception messages. The versionedErrs allow the test case to check on
-      // different error messages based on Java version.
-      // The `versionedErrs` has java version as key and sorted in descending order. It will allow
-      // multiple values based on java version. So far it is limited to major versions only.
-      // Since java9, Runtime.version() function can be used to get java version.
-      // For java8 support, "java.version" system property is still used to get the java version
-      String version = System.getProperty("java.version");
-      String[] versions = version.split("\\.");
-      int major = Integer.parseInt(versions[0]);
-      if (this.versionedErrs != null) {
-        for (Map.Entry<Integer, String> entry : this.versionedErrs.entrySet()) {
-          if (major >= entry.getKey()) {
-            return entry.getValue();
-          }
-        }
-      }
       return err;
     }
 

@@ -28,13 +28,17 @@ import static org.projectnessie.cel.common.types.Err.valOrErr;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.Value;
 import java.lang.reflect.Array;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
+import java.util.RandomAccess;
+import org.projectnessie.cel.OperationAbortedException.Phase;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.ref.BaseVal;
@@ -44,6 +48,7 @@ import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /**
  * Base class and factories for CEL list values.
@@ -63,6 +68,7 @@ public abstract class ListT extends BaseVal implements Lister {
           Trait.IterableType,
           Trait.SizerType);
 
+  /** Creates a CEL list backed by a string array. */
   public static Val newStringArrayList(String[] value) {
     return newGenericArrayList(v -> stringOf((String) v), value);
   }
@@ -82,6 +88,7 @@ public abstract class ListT extends BaseVal implements Lister {
     return value.convertToNative(targetType);
   }
 
+  /** Creates a CEL list backed by an object array and adapting elements on access. */
   public static Val newGenericArrayList(TypeAdapter adapter, Object[] value) {
     return new GenericListT(adapter, value);
   }
@@ -96,18 +103,22 @@ public abstract class ListT extends BaseVal implements Lister {
     return new ListBackedListT(adapter, value);
   }
 
+  /** Creates a CEL list backed by an {@code int[]} array. */
   public static Val newIntArrayList(TypeAdapter adapter, int[] value) {
     return new IntArrayListT(adapter, value);
   }
 
+  /** Creates a CEL list backed by a {@code long[]} array. */
   public static Val newLongArrayList(TypeAdapter adapter, long[] value) {
     return new LongArrayListT(adapter, value);
   }
 
+  /** Creates a CEL list backed by a {@code double[]} array. */
   public static Val newDoubleArrayList(TypeAdapter adapter, double[] value) {
     return new DoubleArrayListT(adapter, value);
   }
 
+  /** Creates a CEL list backed by an array of already adapted values. */
   public static Val newValArrayList(TypeAdapter adapter, Val[] value) {
     return new ValListT(adapter, value);
   }
@@ -124,15 +135,27 @@ public abstract class ListT extends BaseVal implements Lister {
       this.adapter = adapter;
     }
 
+    /** Checks the active operation before allocating the array of a concatenated list. */
+    static void beforeConcat(int leftSize, int rightSize) {
+      // References take 4 bytes, or 8 without compressed object pointers.
+      OperationCheckpoints.beforeAllocation(4L * ((long) leftSize + rightSize));
+    }
+
     final Val concatValues(int thisSize, Lister other) {
       // Concatenation is CEL evaluation; outbound conversion belongs to result export.
       int otherSize = other.nativeSize();
+      beforeConcat(thisSize, otherSize);
       Val[] values = new Val[thisSize + otherSize];
+      BaseListT left = forOnePass();
+      Lister right = forOnePass(other);
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < thisSize; i++) {
-        values[i] = getUnchecked(i);
+        controller.checkpoint();
+        values[i] = left.getUnchecked(i);
       }
       for (int i = 0; i < otherSize; i++) {
-        values[thisSize + i] = elementAt(other, i);
+        controller.checkpoint();
+        values[thisSize + i] = elementAt(right, i);
       }
       return new ValListT(adapter, values, true);
     }
@@ -191,8 +214,11 @@ public abstract class ListT extends BaseVal implements Lister {
     private ListValue toPbListValue(TypeAdapter adapter) {
       ListValue.Builder list = ListValue.newBuilder();
       int s = nativeSize();
+      BaseListT values = forOnePass();
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < s; i++) {
-        Val v = getUnchecked(i);
+        controller.checkpoint();
+        Val v = values.getUnchecked(i);
         Value e = adapter.valueToNative(v, Value.class);
         list.addValues(e);
       }
@@ -211,10 +237,14 @@ public abstract class ListT extends BaseVal implements Lister {
         // Note: cannot create `Enum` values of the right type here.
         compType = Object.class;
       }
+      OperationCheckpoints.beforeAllocation(compType.isPrimitive() ? s : 4L * s);
       Object array = Array.newInstance(compType, s);
 
+      BaseListT values = forOnePass();
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < s; i++) {
-        Val v = getUnchecked(i);
+        controller.checkpoint();
+        Val v = values.getUnchecked(i);
         Object e = adapter.valueToNative(v, compType);
         Array.set(array, i, e);
       }
@@ -232,10 +262,22 @@ public abstract class ListT extends BaseVal implements Lister {
 
     @Override
     public IteratorT iterator() {
-      return new ArrayListIteratorT(nativeSize());
+      return forOnePass().new ArrayListIteratorT(nativeSize());
     }
 
     abstract Val getUnchecked(int index);
+
+    /**
+     * Returns the list to use for one pass that reads every index at most once and in ascending
+     * order.
+     */
+    BaseListT forOnePass() {
+      return this;
+    }
+
+    static Lister forOnePass(Lister list) {
+      return list instanceof BaseListT baseList ? baseList.forOnePass() : list;
+    }
 
     static Val elementAt(Lister list, int index) {
       return list instanceof BaseListT baseList
@@ -255,19 +297,23 @@ public abstract class ListT extends BaseVal implements Lister {
 
     @Override
     public Val equal(Val other) {
-      if (!(other instanceof ListT o)) {
-        return False;
+      if (!(other instanceof Lister o)) {
+        return unequal(other);
       }
       int currentSize = nativeSize();
       if (currentSize != o.nativeSize()) {
         return False;
       }
+      BaseListT left = forOnePass();
+      Lister right = forOnePass(o);
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < currentSize; i++) {
-        Val e1 = getUnchecked(i);
+        controller.checkpoint(Phase.EVALUATE);
+        Val e1 = left.getUnchecked(i);
         if (isError(e1)) {
           return e1;
         }
-        Val e2 = elementAt(o, i);
+        Val e2 = elementAt(right, i);
         if (isError(e2)) {
           return e2;
         }
@@ -287,8 +333,11 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     public Val contains(Val value) {
       int currentSize = nativeSize();
+      BaseListT values = forOnePass();
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < currentSize; i++) {
-        Val elem = getUnchecked(i);
+        controller.checkpoint(Phase.EVALUATE);
+        Val elem = values.getUnchecked(i);
         if (value.equal(elem) == True) {
           return True;
         }
@@ -311,18 +360,18 @@ public abstract class ListT extends BaseVal implements Lister {
       if (this == o) {
         return true;
       }
-      if (!(o instanceof Val val)) {
-        return false;
-      }
-      return equal(val) == True;
+      return o instanceof ListT list && equal(list) == True;
     }
 
     @Override
     public int hashCode() {
       int result = 1;
       int currentSize = nativeSize();
+      BaseListT values = forOnePass();
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < currentSize; i++) {
-        result = 31 * result + getUnchecked(i).hashCode();
+        controller.checkpoint();
+        result = 31 * result + values.getUnchecked(i).hashCode();
       }
       return result;
     }
@@ -337,6 +386,10 @@ public abstract class ListT extends BaseVal implements Lister {
           if (Math.rint(od) != od) {
             throw new InvalidIndexException(newErr("invalid_argument"));
           }
+          if (od < 0 || od >= size) {
+            // A large double cannot be converted to an int.
+            throw indexOutOfRange(index, size);
+          }
           break;
         default:
           throw new InvalidIndexException(
@@ -344,12 +397,18 @@ public abstract class ListT extends BaseVal implements Lister {
       }
       long longIndex = index.intValue();
       if (longIndex < 0 || longIndex >= size) {
-        // Note: the conformance tests assert on 'invalid_argument'
-        throw new InvalidIndexException(
-            newErr(
-                "invalid_argument: index '%d' out of range in list of size '%d'", longIndex, size));
+        throw indexOutOfRange(index, size);
       }
       return (int) longIndex;
+    }
+
+    private static InvalidIndexException indexOutOfRange(Val index, int size) {
+      // Note: the conformance tests assert on 'invalid_argument'
+      return new InvalidIndexException(
+          newErr(
+              "invalid_argument: index '%s' out of range in list of size '%d'",
+              index instanceof UintT ? Long.toUnsignedString(index.intValue()) : index.value(),
+              size));
     }
 
     private final class ArrayListIteratorT extends BaseIteratorT {
@@ -444,8 +503,8 @@ public abstract class ListT extends BaseVal implements Lister {
     }
   }
 
-  static final class ListBackedListT extends BaseListT {
-    private final List<?> list;
+  static class ListBackedListT extends BaseListT {
+    final List<?> list;
 
     ListBackedListT(TypeAdapter adapter, List<?> list) {
       super(adapter);
@@ -486,6 +545,31 @@ public abstract class ListT extends BaseVal implements Lister {
     Val getUnchecked(int index) {
       return adapter.nativeToValue(list.get(index));
     }
+
+    @Override
+    BaseListT forOnePass() {
+      return list instanceof RandomAccess ? this : new IteratedListT(adapter, list);
+    }
+  }
+
+  /** Reads a list without random access with its iterator, because each index would be a search. */
+  private static final class IteratedListT extends ListBackedListT {
+    private final Iterator<?> elements;
+
+    IteratedListT(TypeAdapter adapter, List<?> list) {
+      super(adapter, list);
+      this.elements = list.iterator();
+    }
+
+    @Override
+    Val getUnchecked(int index) {
+      return adapter.nativeToValue(elements.next());
+    }
+
+    @Override
+    BaseListT forOnePass() {
+      return this;
+    }
   }
 
   static final class ValListT extends BaseListT {
@@ -511,7 +595,9 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     public Object value() {
       Object[] nativeArray = new Object[array.length];
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < array.length; i++) {
+        controller.checkpoint();
         nativeArray[i] =
             preserveUnsignedRepresentation && array[i] instanceof UintT
                 ? ULong.valueOf(array[i].intValue())
@@ -530,14 +616,19 @@ public abstract class ListT extends BaseVal implements Lister {
               || other instanceof ValListT values && values.preserveUnsignedRepresentation;
       if (other instanceof ValListT valListT) {
         Val[] otherArray = valListT.array;
+        beforeConcat(array.length, otherArray.length);
         Val[] newArray = Arrays.copyOf(array, array.length + otherArray.length);
         System.arraycopy(otherArray, 0, newArray, array.length, otherArray.length);
         return new ValListT(adapter, newArray, preserveUnsigned);
       } else {
         int otherSize = otherLister.nativeSize();
+        beforeConcat(array.length, otherSize);
         Val[] newArray = Arrays.copyOf(array, array.length + otherSize);
+        Lister right = forOnePass(otherLister);
+        var controller = OperationCheckpoints.currentController();
         for (int i = 0; i < otherSize; i++) {
-          newArray[array.length + i] = elementAt(otherLister, i);
+          controller.checkpoint();
+          newArray[array.length + i] = elementAt(right, i);
         }
         return new ValListT(adapter, newArray, preserveUnsigned);
       }
@@ -584,12 +675,17 @@ public abstract class ListT extends BaseVal implements Lister {
       }
       int thisSize = nativeSize();
       int otherSize = otherLister.nativeSize();
+      beforeConcat(thisSize, otherSize);
       Val[] newArray = new Val[thisSize + otherSize];
+      var controller = OperationCheckpoints.currentController();
       for (int i = 0; i < thisSize; i++) {
+        controller.checkpoint();
         newArray[i] = getUnchecked(i);
       }
+      Lister right = forOnePass(otherLister);
       for (int i = 0; i < otherSize; i++) {
-        newArray[thisSize + i] = elementAt(otherLister, i);
+        controller.checkpoint();
+        newArray[thisSize + i] = elementAt(right, i);
       }
       return new ValListT(adapter, newArray);
     }
@@ -635,7 +731,9 @@ public abstract class ListT extends BaseVal implements Lister {
         long needle = intValue.intValue();
         if (needle >= Integer.MIN_VALUE && needle <= Integer.MAX_VALUE) {
           int intNeedle = (int) needle;
+          var controller = OperationCheckpoints.currentController();
           for (int element : array) {
+            controller.checkpoint();
             if (element == intNeedle) {
               return True;
             }
@@ -650,13 +748,28 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     public Val equal(Val other) {
       if (other instanceof IntArrayListT intList) {
-        return boolOf(Arrays.equals(array, intList.array));
+        if (array.length != intList.array.length) {
+          return False;
+        }
+        var controller = OperationCheckpoints.currentController();
+        if (!controller.isControlled()) {
+          return boolOf(Arrays.equals(array, intList.array));
+        }
+        for (int i = 0; i < array.length; i++) {
+          controller.checkpoint();
+          if (array[i] != intList.array[i]) {
+            return False;
+          }
+        }
+        return True;
       }
       if (other instanceof LongArrayListT longList) {
         if (array.length != longList.array.length) {
           return False;
         }
+        var controller = OperationCheckpoints.currentController();
         for (int i = 0; i < array.length; i++) {
+          controller.checkpoint();
           if (array[i] != longList.array[i]) {
             return False;
           }
@@ -705,7 +818,9 @@ public abstract class ListT extends BaseVal implements Lister {
     public Val contains(Val value) {
       if (value instanceof IntT intValue) {
         long needle = intValue.intValue();
+        var controller = OperationCheckpoints.currentController();
         for (long element : array) {
+          controller.checkpoint();
           if (element == needle) {
             return True;
           }
@@ -718,7 +833,20 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     public Val equal(Val other) {
       if (other instanceof LongArrayListT longList) {
-        return boolOf(Arrays.equals(array, longList.array));
+        if (array.length != longList.array.length) {
+          return False;
+        }
+        var controller = OperationCheckpoints.currentController();
+        if (!controller.isControlled()) {
+          return boolOf(Arrays.equals(array, longList.array));
+        }
+        for (int i = 0; i < array.length; i++) {
+          controller.checkpoint();
+          if (array[i] != longList.array[i]) {
+            return False;
+          }
+        }
+        return True;
       }
       if (other instanceof IntArrayListT intList) {
         return intList.equal(this);
@@ -765,7 +893,9 @@ public abstract class ListT extends BaseVal implements Lister {
     public Val contains(Val value) {
       if (value instanceof DoubleT doubleValue) {
         double needle = doubleValue.doubleValue();
+        var controller = OperationCheckpoints.currentController();
         for (double element : array) {
+          controller.checkpoint();
           if (element == needle) {
             return True;
           }
@@ -781,7 +911,9 @@ public abstract class ListT extends BaseVal implements Lister {
         if (array.length != doubleList.array.length) {
           return False;
         }
+        var controller = OperationCheckpoints.currentController();
         for (int i = 0; i < array.length; i++) {
+          controller.checkpoint();
           if (array[i] != doubleList.array[i]) {
             return False;
           }

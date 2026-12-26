@@ -15,10 +15,9 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
-import static org.projectnessie.cel.common.types.Err.noSuchOverload;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Value;
@@ -44,9 +43,6 @@ public final class NullT extends BaseVal {
   @SuppressWarnings({"removal", "unchecked"})
   @Override
   public <T> T convertToNative(Class<T> typeDesc) {
-    if (typeDesc == Integer.class || typeDesc == int.class) {
-      return (T) (Integer) 0;
-    }
     if (typeDesc == Any.class) {
       return (T) PbAny;
     }
@@ -94,8 +90,7 @@ public final class NullT extends BaseVal {
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Null -> True;
-      case Int, Uint, Double, String, Bytes, Bool, List, Map, Object, Type -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

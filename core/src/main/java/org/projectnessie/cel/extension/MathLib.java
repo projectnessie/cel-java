@@ -33,6 +33,7 @@ import org.projectnessie.cel.ProgramOption;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.IntT;
+import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.UintT;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
@@ -42,7 +43,7 @@ import org.projectnessie.cel.interpreter.functions.QuaternaryOp;
 import org.projectnessie.cel.interpreter.functions.QuinaryOp;
 import org.projectnessie.cel.interpreter.functions.TernaryOp;
 
-/** MathLib provides CEL helper functions from the standard math extension library. */
+/** CEL standard math extension library. */
 public final class MathLib implements Library {
   private static final String GREATEST = "math.greatest";
   private static final String LEAST = "math.least";
@@ -64,6 +65,7 @@ public final class MathLib implements Library {
 
   private MathLib() {}
 
+  /** Returns an environment option installing the math declarations and implementations. */
   public static EnvOption math() {
     return Library.Lib(new MathLib());
   }
@@ -327,8 +329,8 @@ public final class MathLib implements Library {
     if (values.length == 1 && values[0] instanceof Lister list) {
       int size = list.nativeSize();
       List<Val> elements = new ArrayList<>(size);
-      for (int i = 0; i < size; i++) {
-        elements.add(list.nativeGetAt(i));
+      for (IteratorT it = list.iterator(); it.hasNext() == True; ) {
+        elements.add(it.next());
       }
       return elements;
     }
@@ -385,7 +387,9 @@ public final class MathLib implements Library {
     if (Double.isNaN(d) || Double.isInfinite(d)) {
       return doubleOf(d);
     }
-    return doubleOf(d < 0 ? Math.ceil(d - 0.5d) : Math.floor(d + 0.5d));
+    // Adding 0.5 first would round twice for some values.
+    double truncated = d < 0 ? Math.ceil(d) : Math.floor(d);
+    return doubleOf(Math.abs(d - truncated) >= 0.5d ? truncated + Math.signum(d) : truncated);
   }
 
   private static Val trunc(Val value) {
@@ -424,7 +428,8 @@ public final class MathLib implements Library {
       return intOf(Long.compare(value.intValue(), 0));
     }
     if (value instanceof DoubleT) {
-      return doubleOf(Double.compare(value.doubleValue(), 0.0d));
+      double d = value.doubleValue();
+      return doubleOf(d == 0 ? 0 : Math.signum(d));
     }
     return noSuchOverload();
   }

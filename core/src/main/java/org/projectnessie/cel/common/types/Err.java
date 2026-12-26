@@ -25,7 +25,13 @@ import org.projectnessie.cel.common.types.ref.Type;
 import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.Val;
 
-/** Err type which extends the built-in go error and implements ref.Val. */
+/**
+ * CEL error value.
+ *
+ * <p>Evaluation failures are commonly returned as {@code Err} values so CEL error propagation can
+ * follow expression semantics. They are distinct from Java exceptions thrown for invalid
+ * configuration or unsupported host integration. An error may retain a Java cause for diagnostics.
+ */
 public final class Err extends BaseVal {
 
   /** ErrType singleton. */
@@ -86,31 +92,30 @@ public final class Err extends BaseVal {
         Arrays.stream(args).map(a -> a.type().typeName()).collect(Collectors.joining(", ")));
   }
 
-  /**
-   * MaybeNoSuchOverloadErr returns the error or unknown if the input ref.Val is one of these types,
-   * else a new no such overload error.
-   */
+  /** Preserves an error/unknown value, otherwise returns a no-such-overload CEL error. */
   public static Val maybeNoSuchOverloadErr(Val val) {
     return valOrErr(val, "no such overload");
   }
 
-  /**
-   * NewErr creates a new Err described by the format string and args. TODO: Audit the use of this
-   * function and standardize the error messages and codes.
-   */
+  /** Creates a CEL error from a formatted message. Without arguments, the format is the message. */
   public static Val newErr(String format, Object... args) {
-    return new Err(format(format, args));
+    return new Err(message(format, args));
   }
 
   /**
-   * NewErr creates a new Err described by the format string and args. TODO: Audit the use of this
-   * function and standardize the error messages and codes.
+   * Creates a CEL error from a cause and formatted message. Without arguments, the format is the
+   * message.
    */
   public static Val newErr(Throwable cause, String format, Object... args) {
     if (cause instanceof ErrException) {
       return ((ErrException) cause).getErr();
     }
-    return new Err(format(format, args), cause);
+    return new Err(message(format, args), cause);
+  }
+
+  /** Messages of exceptions can contain any character, and must not be used as a format. */
+  private static String message(String format, Object... args) {
+    return args.length == 0 ? format : format(format, args);
   }
 
   /**
@@ -188,7 +193,7 @@ public final class Err extends BaseVal {
     private final Object[] args;
 
     public ErrException(String format, Object... args) {
-      super(format(format, args));
+      super(message(format, args));
       this.format = format;
       this.args = args;
     }

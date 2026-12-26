@@ -28,6 +28,7 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.StringValue;
@@ -47,9 +48,11 @@ import org.projectnessie.cel.common.types.traits.Matcher;
 import org.projectnessie.cel.common.types.traits.Receiver;
 import org.projectnessie.cel.common.types.traits.Sizer;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /** String type implementation which supports addition, comparison, matching, and size functions. */
-public final class StringT extends BaseVal implements Adder, Comparer, Matcher, Receiver, Sizer {
+public final class StringT extends BaseVal
+    implements Adder, Comparable<StringT>, Comparer, Matcher, Receiver, Sizer {
 
   /** StringType singleton. */
   public static final Type StringType =
@@ -90,6 +93,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     if (!(other instanceof StringT o)) {
       return noSuchOverload(this, "add", other);
     }
+    OperationCheckpoints.beforeConcat(s, o.s);
     return new StringT(s + o.s);
   }
 
@@ -101,6 +105,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       return (T) s;
     }
     if (typeDesc == byte[].class) {
+      OperationCheckpoints.beforeAllocation(s.length());
       return (T) s.getBytes(StandardCharsets.UTF_8);
     }
     if (typeDesc == Any.class) {
@@ -123,6 +128,9 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
   /** ConvertToType implements ref.Val.ConvertToType. */
   @Override
   public Val convertToType(Type typeVal) {
+    if (typeVal.typeEnum() == TypeEnum.Bytes) {
+      OperationCheckpoints.beforeAllocation(s.length());
+    }
     try {
       switch (typeVal.typeEnum()) {
         case Int:
@@ -160,17 +168,43 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       }
       return newTypeConversionError(StringType, typeVal);
     } catch (Exception e) {
+      String failure = e.toString();
+      // The failure usually contains the value.
+      OperationCheckpoints.beforeAllocation(failure.length());
       return newErr(
-          e, "error during type conversion from '%s' to %s: %s", StringType, typeVal, e.toString());
+          e, "error during type conversion from '%s' to %s: %s", StringType, typeVal, failure);
     }
+  }
+
+  /**
+   * Compares two strings by code point, which is also the order of their UTF-8 bytes. {@link
+   * String#compareTo(String)} compares UTF-16 units, and so orders code points from {@code U+10000}
+   * before {@code U+E000} to {@code U+FFFF}.
+   */
+  public static int compareCodePoints(String left, String right) {
+    int result = left.compareTo(right);
+    if (result != 0) {
+      int length = Math.min(left.length(), right.length());
+      for (int i = 0; i < length; i++) {
+        char l = left.charAt(i);
+        char r = right.charAt(i);
+        if (l != r) {
+          boolean leftSurrogate = Character.isSurrogate(l);
+          if (leftSurrogate != Character.isSurrogate(r)) {
+            return leftSurrogate ? 1 : -1;
+          }
+          break;
+        }
+      }
+    }
+    return result;
   }
 
   /** Compare implements traits.Comparer.Compare. */
   @Override
   public Val compare(Val other) {
     return switch (other.type().typeEnum()) {
-      case String -> intOfCompare(s.compareTo(((StringT) other).s));
-      case Null -> False;
+      case String -> intOfCompare(compareCodePoints(s, ((StringT) other).s));
       default -> noSuchOverload(this, "compare", other);
     };
   }
@@ -180,12 +214,17 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case String -> boolOf(s.equals(((StringT) other).s));
-      case Null, Bool, Bytes, Int, Uint, Double, List, Map, Object, Type -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 
-  /** Match implements traits.Matcher.Match. */
+  /**
+   * Match implements traits.Matcher.Match using {@link java.util.regex.Pattern}.
+   *
+   * <p>This direct value-level operation retains CEL-Java's legacy Java-regex behavior. Programs
+   * created through the public CEL APIs may select a different engine for the standard {@code
+   * matches} function with {@link org.projectnessie.cel.ProgramOption#regexEngine}.
+   */
   @Override
   public Val match(Val pattern) {
     if (!(pattern instanceof StringT o)) {
@@ -195,6 +234,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
       Pattern p = Pattern.compile(o.s);
       java.util.regex.Matcher m = p.matcher(s);
       return boolOf(m.find());
+    } catch (StackOverflowError e) {
+      return newErr("regular expression exceeds the stack of the thread");
     } catch (Exception e) {
       return newErr(e, "%s", e.getMessage());
     }
@@ -235,6 +276,15 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     return s;
   }
 
+  /**
+   * Orders values of this type consistently with {@link #equals(Object)}. Java hash maps use this
+   * order for keys with equal hash codes. CEL comparisons use {@link #compare(Val)}.
+   */
+  @Override
+  public int compareTo(StringT other) {
+    return s.compareTo(other.s);
+  }
+
   @Override
   public boolean equals(Object o) {
     if (this == o) {
@@ -249,7 +299,8 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), s);
+    // Same value as Objects.hash(super.hashCode(), s), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Objects.hashCode(s);
   }
 
   static Val stringContains(String s, Val sub) {

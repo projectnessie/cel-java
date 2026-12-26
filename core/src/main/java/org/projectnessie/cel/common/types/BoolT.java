@@ -18,11 +18,11 @@ package org.projectnessie.cel.common.types;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.intOfCompare;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.BoolValue;
 import com.google.protobuf.Value;
-import java.util.Objects;
 import org.projectnessie.cel.common.types.ref.BaseVal;
 import org.projectnessie.cel.common.types.ref.Type;
 import org.projectnessie.cel.common.types.ref.TypeEnum;
@@ -105,8 +105,7 @@ public final class BoolT extends BaseVal implements Comparer, Negater {
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Bool -> Types.boolOf(b == ((BoolT) other).b);
-      case Null, Bytes, Double, Int, List, Map, Object, String, Type, Uint -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 
@@ -142,6 +141,7 @@ public final class BoolT extends BaseVal implements Comparer, Negater {
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), b);
+    // Same value as Objects.hash(super.hashCode(), b), without the varargs array and boxing.
+    return 31 * (31 + super.hashCode()) + Boolean.hashCode(b);
   }
 }

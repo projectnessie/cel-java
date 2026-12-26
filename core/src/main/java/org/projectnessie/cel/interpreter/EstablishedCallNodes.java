@@ -15,10 +15,10 @@
  */
 package org.projectnessie.cel.interpreter;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
-import static org.projectnessie.cel.common.types.BoolT.True;
+import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.Err.valOrErr;
+import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 import static org.projectnessie.cel.interpreter.Coster.Cost.OneOne;
 import static org.projectnessie.cel.interpreter.Coster.Cost.estimateCost;
@@ -27,6 +27,7 @@ import static org.projectnessie.cel.interpreter.Interpretable.sumOfCost;
 
 import java.util.Arrays;
 import java.util.Objects;
+import org.projectnessie.cel.OperationAbortedException;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.ref.FieldType;
 import org.projectnessie.cel.common.types.ref.Val;
@@ -63,17 +64,30 @@ final class EvalTestOnly implements Interpretable, Coster {
   /** Eval implements the Interpretable interface method. */
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
+    try {
+      return testField(ctx);
+    } catch (OperationAbortedException e) {
+      throw e;
+    } catch (Exception e) {
+      return newErr(e, e.toString());
+    }
+  }
+
+  private Val testField(org.projectnessie.cel.interpreter.Activation ctx) {
     // Handle field selection on a proto in the most efficient way possible.
     if (fieldType != null) {
       if (op instanceof InterpretableAttribute opAttr) {
         Object opVal = opAttr.resolve(ctx);
         if (opVal instanceof Val refVal) {
+          if (isUnknownOrError(refVal)) {
+            return refVal;
+          }
           opVal = refVal.value();
         }
-        if (fieldType.isSet.isSet(opVal)) {
-          return True;
+        if (opVal == null || opVal == com.google.protobuf.NullValue.NULL_VALUE) {
+          return newErr("no such field '%s' of null", field.value());
         }
-        return False;
+        return boolOf(fieldType.isSet.isSet(opVal));
       }
     }
 

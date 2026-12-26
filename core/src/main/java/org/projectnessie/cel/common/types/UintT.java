@@ -15,7 +15,6 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.Err.divideByZero;
 import static org.projectnessie.cel.common.types.Err.errUintOverflow;
@@ -28,6 +27,7 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.IntT.maxIntJSON;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.UInt32Value;
@@ -107,8 +107,8 @@ public final class UintT extends BaseVal
       return (T) Long.valueOf(i);
     }
     if (typeDesc == Integer.class || typeDesc == int.class) {
-      if (i < Integer.MIN_VALUE || i > Integer.MAX_VALUE) {
-        Err.throwErrorAsIllegalStateException(rangeError(i, "Java int"));
+      if (i < 0 || i > Integer.MAX_VALUE) {
+        Err.throwErrorAsIllegalStateException(rangeError(Long.toUnsignedString(i), "Java int"));
       }
       return (T) Integer.valueOf((int) i);
     }
@@ -187,8 +187,7 @@ public final class UintT extends BaseVal
       case Int -> boolOf(NumericComparison.equalUintInt(i, other.intValue()));
       case Double -> boolOf(NumericComparison.equalUintDouble(i, other.doubleValue()));
       case Uint -> boolOf(NumericComparison.equalUint(i, other.intValue()));
-      case Null, Bool, Bytes, List, Map, Object, String, Type -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

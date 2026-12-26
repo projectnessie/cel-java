@@ -18,7 +18,9 @@ package org.projectnessie.cel.common.types.ref;
 import static org.projectnessie.cel.common.types.BytesT.bytesOf;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
-import static org.projectnessie.cel.common.types.Err.rangeError;
+import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
+import static org.projectnessie.cel.common.types.Err.errTimestampOutOfRange;
+import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.ListT.newDoubleArrayList;
 import static org.projectnessie.cel.common.types.ListT.newGenericArrayList;
@@ -28,14 +30,15 @@ import static org.projectnessie.cel.common.types.ListT.newJSONList;
 import static org.projectnessie.cel.common.types.ListT.newLongArrayList;
 import static org.projectnessie.cel.common.types.ListT.newStringArrayList;
 import static org.projectnessie.cel.common.types.ListT.newValArrayList;
+import static org.projectnessie.cel.common.types.MapT.newCheckedMap;
 import static org.projectnessie.cel.common.types.MapT.newJSONStruct;
 import static org.projectnessie.cel.common.types.MapT.newMaybeWrappedMap;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
-import static org.projectnessie.cel.common.types.TimestampT.ZoneIdZ;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 
+import com.google.api.expr.v1alpha1.Type;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.EnumValue;
@@ -45,6 +48,7 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -56,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -65,7 +70,7 @@ import org.projectnessie.cel.common.types.ListT;
 import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.NullT;
 import org.projectnessie.cel.common.types.UintT;
-import org.projectnessie.cel.common.types.UnknownT;
+import org.projectnessie.cel.internal.OperationCheckpoints;
 
 /**
  * Standard conversion helpers for {@link TypeAdapter} implementations.
@@ -95,10 +100,19 @@ public final class TypeAdapterSupport {
     NativeToValueExact.put(Duration.class, (a, value) -> durationOf((Duration) value));
     NativeToValueExact.put(
         com.google.protobuf.Duration.class,
-        (a, value) -> durationOf((com.google.protobuf.Duration) value));
-    NativeToValueExact.put(Timestamp.class, (a, value) -> timestampOf((Timestamp) value));
-    NativeToValueExact.put(ZonedDateTime.class, (a, value) -> timestampOf((ZonedDateTime) value));
-    NativeToValueExact.put(Instant.class, (a, value) -> timestampOf((Instant) value));
+        (a, value) ->
+            checkedTime(
+                () -> durationOf((com.google.protobuf.Duration) value), errDurationOutOfRange));
+    NativeToValueExact.put(
+        Timestamp.class,
+        (a, value) -> checkedTime(() -> timestampOf((Timestamp) value), errTimestampOutOfRange));
+    NativeToValueExact.put(
+        ZonedDateTime.class,
+        (a, value) ->
+            checkedTime(() -> timestampOf((ZonedDateTime) value), errTimestampOutOfRange));
+    NativeToValueExact.put(
+        Instant.class,
+        (a, value) -> checkedTime(() -> timestampOf((Instant) value), errTimestampOutOfRange));
     NativeToValueExact.put(int[].class, (a, value) -> newIntArrayList(a, (int[]) value));
     NativeToValueExact.put(long[].class, (a, value) -> newLongArrayList(a, (long[]) value));
     NativeToValueExact.put(double[].class, (a, value) -> newDoubleArrayList(a, (double[]) value));
@@ -107,7 +121,8 @@ public final class TypeAdapterSupport {
     NativeToValueExact.put(NullValue.class, (a, value) -> NullT.NullValue);
     NativeToValueExact.put(ListValue.class, (a, value) -> newJSONList(a, (ListValue) value));
     NativeToValueExact.put(
-        UInt32Value.class, (a, value) -> uintOf(((UInt32Value) value).getValue()));
+        UInt32Value.class,
+        (a, value) -> uintOf(Integer.toUnsignedLong(((UInt32Value) value).getValue())));
     NativeToValueExact.put(
         UInt64Value.class, (a, value) -> uintOf(((UInt64Value) value).getValue()));
     NativeToValueExact.put(Struct.class, (a, value) -> newJSONStruct(a, (Struct) value));
@@ -120,7 +135,49 @@ public final class TypeAdapterSupport {
         });
   }
 
+  /** Host values can be outside of the range that {@code java.time} supports. */
+  private static Val checkedTime(Supplier<Val> conversion, Val outOfRange) {
+    try {
+      return conversion.get();
+    } catch (ArithmeticException | DateTimeException e) {
+      return outOfRange;
+    }
+  }
+
+  /**
+   * Converts a supported standard Java value to CEL, if this helper recognizes its runtime type.
+   *
+   * <p>Java {@code null} is recognized as CEL null. Collections and maps may retain their backing
+   * Java objects through the returned CEL aggregate; callers must not mutate such inputs while an
+   * evaluation is using them.
+   *
+   * <p>A Java array type without a standard conversion, such as {@code boolean[]}, is not
+   * recognized, so a custom adapter can convert it. Use {@link #standardNativeToValue(TypeAdapter,
+   * Object)} to reject such arrays with a CEL error instead.
+   *
+   * @param a adapter used recursively for aggregate elements
+   * @param value Java value to inspect
+   * @return the converted CEL value, or Java {@code null} when this helper does not recognize the
+   *     runtime type
+   */
   public static Val maybeNativeToValue(TypeAdapter a, Object value) {
+    Val converted = standardNativeToValue(a, value);
+    // Supported arrays become lists, so an error for an array means it has no standard conversion.
+    return converted instanceof Err && value.getClass().isArray() ? null : converted;
+  }
+
+  /**
+   * Converts a supported standard Java value to CEL like {@link #maybeNativeToValue(TypeAdapter,
+   * Object)}, but returns a CEL error for a Java array type without a standard conversion.
+   *
+   * @param a adapter used recursively for aggregate elements
+   * @param value Java value to inspect
+   * @return the converted CEL value, a CEL error for an unsupported Java array type, or Java {@code
+   *     null} when this helper does not recognize the runtime type
+   */
+  public static Val standardNativeToValue(TypeAdapter a, Object value) {
+    // The conversion is inline here, not in a shared helper: evaluation calls this for every
+    // variable, and one more call level can keep the JIT from eliminating the result allocation.
     if (value == null) {
       return NullT.NullValue;
     }
@@ -133,11 +190,14 @@ public final class TypeAdapterSupport {
     if (value instanceof Object[]) {
       return newGenericArrayList(a, (Object[]) value);
     }
+    if (value.getClass().isArray()) {
+      return newErr("unsupported Java array type '%s'", value.getClass().getTypeName());
+    }
     if (value instanceof List) {
       return newGenericList(a, (List<?>) value);
     }
     if (value instanceof Collection) {
-      return newGenericArrayList(a, ((Collection<?>) value).toArray());
+      return newGenericArrayList(a, toArray((Collection<?>) value));
     }
     if (value instanceof Optional<?> optional) {
       return optional.map(a::nativeToValue).orElse(NullT.NullValue);
@@ -150,20 +210,179 @@ public final class TypeAdapterSupport {
       return bytesOf((ByteString) value);
     }
 
-    if (value instanceof Instant) {
-      return timestampOf(((Instant) value).atZone(ZoneIdZ));
+    if (value instanceof Date date) {
+      // java.sql.Date and java.sql.Time don't support toInstant().
+      return timestampOf(Instant.ofEpochMilli(date.getTime()));
     }
-    if (value instanceof ZonedDateTime) {
-      return timestampOf((ZonedDateTime) value);
-    }
-    if (value instanceof Date) {
-      return timestampOf(((Date) value).toInstant().atZone(ZoneIdZ));
-    }
-    if (value instanceof Calendar) {
-      return timestampOf(((Calendar) value).toInstant().atZone(ZoneIdZ));
+    if (value instanceof Calendar calendar) {
+      return timestampOf(calendar.toInstant());
     }
 
     return null;
+  }
+
+  static Val nativeAggregateToValue(TypeAdapter adapter, Object value, Type checkedType) {
+    if (checkedType == null) {
+      return newErr("exact aggregate materialization requires a checked CEL type");
+    }
+    return switch (checkedType.getTypeKindCase()) {
+      case LIST_TYPE ->
+          checkedList(adapter, value, checkedType.getListType().getElemType(), checkedType);
+      case MAP_TYPE ->
+          checkedMap(
+              adapter,
+              value,
+              checkedType.getMapType().getKeyType(),
+              checkedType.getMapType().getValueType(),
+              checkedType);
+      default -> checkedScalar(adapter, value, checkedType);
+    };
+  }
+
+  private static Val checkedList(
+      TypeAdapter adapter, Object value, Type elementType, Type checkedType) {
+    if (value == null) {
+      return incompatible(null, checkedType);
+    }
+    if (value instanceof long[] values) {
+      if (elementType.getTypeKindCase() != Type.TypeKindCase.PRIMITIVE) {
+        return incompatible(value, checkedType);
+      }
+      return switch (elementType.getPrimitive()) {
+        case INT64 -> newLongArrayList(adapter, values);
+        case UINT64 -> newGenericArrayList(adapter, unsignedValues(values));
+        default -> incompatible(value, checkedType);
+      };
+    }
+    TypeAdapter elementAdapter = new CheckedTypeAdapter(adapter, elementType);
+    if (value instanceof int[] values
+        && elementType.getTypeKindCase() == Type.TypeKindCase.PRIMITIVE
+        && elementType.getPrimitive() == Type.PrimitiveType.INT64) {
+      return newIntArrayList(adapter, values);
+    }
+    if (value instanceof double[] values
+        && elementType.getTypeKindCase() == Type.TypeKindCase.PRIMITIVE
+        && elementType.getPrimitive() == Type.PrimitiveType.DOUBLE) {
+      return newDoubleArrayList(adapter, values);
+    }
+    if (value instanceof String[] values
+        && elementType.getTypeKindCase() == Type.TypeKindCase.PRIMITIVE
+        && elementType.getPrimitive() == Type.PrimitiveType.STRING) {
+      return newGenericArrayList(elementAdapter, values);
+    }
+    if (value instanceof Val[]) {
+      return incompatible(value, checkedType);
+    }
+    if (value instanceof Object[] values) {
+      return newGenericArrayList(elementAdapter, values);
+    }
+    if (value instanceof List<?> values) {
+      return newGenericList(elementAdapter, values);
+    }
+    if (value instanceof Collection<?> values) {
+      return newGenericArrayList(elementAdapter, toArray(values));
+    }
+    return incompatible(value, checkedType);
+  }
+
+  private static Object[] toArray(Collection<?> values) {
+    OperationCheckpoints.beforeAllocation(4L * values.size());
+    return values.toArray();
+  }
+
+  private static ULong[] unsignedValues(long[] values) {
+    // A reference and an object for each element
+    OperationCheckpoints.beforeAllocation(20L * values.length);
+    ULong[] unsigned = new ULong[values.length];
+    for (int i = 0; i < values.length; i++) {
+      unsigned[i] = ULong.valueOf(values[i]);
+    }
+    return unsigned;
+  }
+
+  private static Val checkedMap(
+      TypeAdapter adapter, Object value, Type keyType, Type valueType, Type checkedType) {
+    if (value == null) {
+      return incompatible(null, checkedType);
+    }
+    if (!(value instanceof Map<?, ?> values)) {
+      return incompatible(value, checkedType);
+    }
+    return newCheckedMap(
+        new CheckedTypeAdapter(adapter, keyType),
+        new CheckedTypeAdapter(adapter, valueType),
+        values);
+  }
+
+  private static Val checkedScalar(TypeAdapter adapter, Object value, Type checkedType) {
+    if (value instanceof Val) {
+      return incompatible(value, checkedType);
+    }
+    return switch (checkedType.getTypeKindCase()) {
+      case NULL -> value == null ? NullT.NullValue : incompatible(value, checkedType);
+      case DYN -> adapter.nativeToValue(value);
+      case WRAPPER ->
+          value == null
+              ? NullT.NullValue
+              : checkedPrimitive(value, checkedType.getWrapper(), checkedType);
+      case PRIMITIVE -> checkedPrimitive(value, checkedType.getPrimitive(), checkedType);
+      case LIST_TYPE, MAP_TYPE -> throw new IllegalStateException("aggregate handled separately");
+      case WELL_KNOWN, MESSAGE_TYPE, TYPE, ABSTRACT_TYPE ->
+          value != null ? adapter.nativeToValue(value) : incompatible(null, checkedType);
+      case FUNCTION, TYPE_PARAM, ERROR, TYPEKIND_NOT_SET -> incompatible(value, checkedType);
+    };
+  }
+
+  private static Val checkedPrimitive(
+      Object value, Type.PrimitiveType primitive, Type checkedType) {
+    return switch (primitive) {
+      case BOOL -> value instanceof Boolean bool ? boolOf(bool) : incompatible(value, checkedType);
+      case INT64 ->
+          value instanceof Byte
+                  || value instanceof Short
+                  || value instanceof Integer
+                  || value instanceof Long
+              ? intOf(((Number) value).longValue())
+              : incompatible(value, checkedType);
+      case UINT64 ->
+          value instanceof ULong unsigned
+              ? uintOf(unsigned.longValue())
+              : value instanceof Long bits ? uintOf(bits) : incompatible(value, checkedType);
+      case DOUBLE ->
+          value instanceof Float || value instanceof Double
+              ? doubleOf(((Number) value).doubleValue())
+              : incompatible(value, checkedType);
+      case STRING ->
+          value instanceof String string ? stringOf(string) : incompatible(value, checkedType);
+      case BYTES ->
+          value instanceof byte[] bytes
+              ? bytesOf(bytes)
+              : value instanceof ByteString bytes
+                  ? bytesOf(bytes)
+                  : incompatible(value, checkedType);
+      default -> incompatible(value, checkedType);
+    };
+  }
+
+  private static Val incompatible(Object value, Type checkedType) {
+    return newErr(
+        "exact aggregate value of Java type '%s' is incompatible with checked CEL type '%s'",
+        value == null ? "null" : value.getClass().getName(), checkedType);
+  }
+
+  private static final class CheckedTypeAdapter implements TypeAdapter {
+    private final TypeAdapter adapter;
+    private final Type checkedType;
+
+    private CheckedTypeAdapter(TypeAdapter adapter, Type checkedType) {
+      this.adapter = adapter;
+      this.checkedType = checkedType;
+    }
+
+    @Override
+    public Val nativeToValue(Object value) {
+      return nativeAggregateToValue(adapter, value, checkedType);
+    }
   }
 
   /**
@@ -294,10 +513,10 @@ public final class TypeAdapterSupport {
   public static int valueToInt(Val value) {
     if (value instanceof IntT || value instanceof UintT) {
       long longValue = value.intValue();
-      if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
-        Err.throwErrorAsIllegalStateException(rangeError(longValue, "Java int"));
+      // Large uint values are negative.
+      if (longValue == (int) longValue && (longValue >= 0 || value instanceof IntT)) {
+        return (int) longValue;
       }
-      return (int) longValue;
     }
     return legacyValueToNative(value, int.class);
   }
@@ -312,7 +531,7 @@ public final class TypeAdapterSupport {
    * @throws RuntimeException if {@code value} is not convertible to {@code long}
    */
   public static long valueToLong(Val value) {
-    if (value instanceof IntT || value instanceof UintT || value instanceof UnknownT) {
+    if (value instanceof IntT || value instanceof UintT) {
       return value.intValue();
     }
     return legacyValueToNative(value, long.class);

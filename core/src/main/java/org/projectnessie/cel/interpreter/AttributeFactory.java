@@ -22,9 +22,9 @@ import static org.projectnessie.cel.common.types.Err.ErrException;
 import static org.projectnessie.cel.common.types.Err.indexOutOfBoundsException;
 import static org.projectnessie.cel.common.types.Err.isError;
 import static org.projectnessie.cel.common.types.Err.maybeNoSuchOverloadErr;
+import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.noSuchAttributeException;
 import static org.projectnessie.cel.common.types.Err.noSuchKey;
-import static org.projectnessie.cel.common.types.Err.noSuchKeyException;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.Err.throwErrorAsIllegalStateException;
 import static org.projectnessie.cel.common.types.IntT.intOf;
@@ -33,6 +33,7 @@ import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
+import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 import static org.projectnessie.cel.interpreter.AttributeFactory.newQualifierStatic;
 import static org.projectnessie.cel.interpreter.AttributeFactory.refResolve;
 import static org.projectnessie.cel.interpreter.Coster.costOf;
@@ -41,6 +42,7 @@ import com.google.api.expr.v1alpha1.Type;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,7 +65,13 @@ import org.projectnessie.cel.interpreter.AttributeFactory.Qualifier;
 import org.projectnessie.cel.interpreter.AttributeFactory.ValQualifier;
 import org.projectnessie.cel.interpreter.AttributePattern.QualifierValueEquator;
 
-/** AttributeFactory provides methods creating Attribute and Qualifier values. */
+/**
+ * Creates variable attributes and field/index qualifiers for low-level evaluation plans.
+ *
+ * <p>Attributes resolve activation bindings and then apply qualifiers in expression order. Factory
+ * instances retain the configured container, adapter, and provider and are intended to be
+ * configured as part of interpreter construction.
+ */
 public interface AttributeFactory {
   /**
    * AbsoluteAttribute creates an attribute that refers to a top-level variable name.
@@ -109,10 +117,7 @@ public interface AttributeFactory {
    */
   Qualifier newQualifier(Type objType, long qualID, Object val);
 
-  /**
-   * Qualifier marker interface for designating different qualifier values and where they appear
-   * within field selections and index call expressions (`_[_]`).
-   */
+  /** Field-selection or index operation associated with an expression identifier. */
   interface Qualifier {
     /** ID where the qualifier appears within an expression. */
     long id();
@@ -124,19 +129,18 @@ public interface AttributeFactory {
     Object qualify(Activation vars, Object obj);
   }
 
-  /**
-   * ConstantQualifier interface embeds the Qualifier interface and provides an option to inspect
-   * the qualifier's constant value.
-   *
-   * <p>Non-constant qualifiers are of Attribute type.
-   */
+  /** Qualifier whose key or field value is a CEL constant. */
   interface ConstantQualifier extends Qualifier {
+    /** Returns the constant CEL qualifier value. */
     Val value();
   }
 
+  /** Constant qualifier that can compare its value without applying the qualifier. */
   interface ConstantQualifierEquator extends QualifierValueEquator, ConstantQualifier {}
 
+  /** Qualifier capable of returning a CEL value directly. */
   interface ValQualifier extends Qualifier {
+    /** Applies this qualifier and returns its CEL value or CEL error. */
     Val qualifyToVal(Activation vars, Object obj);
   }
 
@@ -170,18 +174,18 @@ public interface AttributeFactory {
     List<Qualifier> qualifiers();
 
     /**
-     * TryResolve attempts to return the value of the attribute given the current Activation. If an
-     * error is encountered during attribute resolution, it will be returned immediately. If the
-     * attribute cannot be resolved within the Activation, the result must be: `nil`, `false`,
-     * `nil`.
+     * Resolves the first candidate available from the activation or type provider.
+     *
+     * @throws RuntimeException if no candidate resolves or a qualifier cannot be applied
      */
     Object tryResolve(Activation a);
   }
 
   /**
-   * NewAttributeFactory returns a default AttributeFactory which is produces Attribute values
-   * capable of resolving types by simple names and qualify the values using the supported qualifier
-   * types: bool, int, string, and uint.
+   * Creates the default attribute factory.
+   *
+   * <p>The factory resolves names through the supplied container and provider and adapts
+   * qualification targets with the supplied adapter.
    */
   static AttributeFactory newAttributeFactory(Container cont, TypeAdapter a, TypeProvider p) {
     return new AttrFactory(cont, a, p);
@@ -190,6 +194,10 @@ public interface AttributeFactory {
   static Qualifier newQualifierStatic(TypeAdapter adapter, long id, Object v) {
     if (v instanceof Attribute) {
       return new AttrQualifier(id, (Attribute) v);
+    }
+    if (v == null) {
+      // A variable used as an index can be bound to Java null, which is a CEL null value.
+      return new NullQualifier(id, NullValue, adapter);
     }
 
     Class<?> c = v.getClass();
@@ -270,8 +278,15 @@ public interface AttributeFactory {
   }
 }
 
+/** Attribute factory that can convert a variable to its checked aggregate type. */
+interface CheckedAttributeFactory extends AttributeFactory {
+  /** Returns an attribute for a variable that {@code materializer} converts before it is used. */
+  NamespacedAttribute checkedAttribute(
+      long id, String name, CheckedAggregateMaterializer materializer);
+}
+
 /** Default {@link AttributeFactory} implementation. */
-final class AttrFactory implements AttributeFactory {
+final class AttrFactory implements CheckedAttributeFactory {
   private final Container container;
   private final TypeAdapter adapter;
   private final TypeProvider provider;
@@ -289,8 +304,15 @@ final class AttrFactory implements AttributeFactory {
    * rules.
    */
   @Override
-  public NamespacedAttribute absoluteAttribute(long id, String... names) {
-    return new AbsoluteAttribute(id, names, new ArrayList<>(), adapter, provider, this);
+  public AbsoluteAttribute absoluteAttribute(long id, String... names) {
+    return new AbsoluteAttribute(id, names, new ArrayList<>(), adapter, provider, this, null);
+  }
+
+  @Override
+  public AbsoluteAttribute checkedAttribute(
+      long id, String name, CheckedAggregateMaterializer materializer) {
+    return new AbsoluteAttribute(
+        id, new String[] {name}, new ArrayList<>(), adapter, provider, this, materializer);
   }
 
   /**
@@ -309,12 +331,24 @@ final class AttrFactory implements AttributeFactory {
    */
   @Override
   public Attribute maybeAttribute(long id, String name) {
+    return maybeAttribute(id, name, container, adapter, provider, this);
+  }
+
+  /** Creates a maybe attribute whose attributes come from the given factory. */
+  static Attribute maybeAttribute(
+      long id,
+      String name,
+      Container container,
+      TypeAdapter adapter,
+      TypeProvider provider,
+      AttributeFactory factory) {
     List<NamespacedAttribute> attrs = new ArrayList<>();
+    // The leading dot must stay, because it also bypasses comprehension variables.
     attrs.add(
         name.startsWith(".")
-            ? absoluteAttribute(id, name)
-            : absoluteAttribute(id, container.resolveCandidateNames(name)));
-    return new MaybeAttribute(id, attrs, adapter, provider, this);
+            ? factory.absoluteAttribute(id, name)
+            : factory.absoluteAttribute(id, container.resolveCandidateNames(name)));
+    return new MaybeAttribute(id, attrs, adapter, provider, factory);
   }
 
   /** RelativeAttribute refers to an expression and an optional qualifier path. */
@@ -356,6 +390,8 @@ final class AttrFactory implements AttributeFactory {
 /**
  * @param namespaceNames namespaceNames represent the names the variable could have based on
  *     declared container (package) of the expression.
+ * @param materializer converts the variable to its checked aggregate type before the qualifiers
+ *     apply, or {@code null}
  */
 record AbsoluteAttribute(
     long id,
@@ -363,7 +399,8 @@ record AbsoluteAttribute(
     List<Qualifier> qualifiers,
     TypeAdapter adapter,
     TypeProvider provider,
-    AttributeFactory fac)
+    AttributeFactory fac,
+    CheckedAggregateMaterializer materializer)
     implements Qualifier, NamespacedAttribute, Coster {
   AbsoluteAttribute(
       long id,
@@ -371,13 +408,21 @@ record AbsoluteAttribute(
       List<Qualifier> qualifiers,
       TypeAdapter adapter,
       TypeProvider provider,
-      AttributeFactory fac) {
+      AttributeFactory fac,
+      CheckedAggregateMaterializer materializer) {
     this.id = id;
     this.namespaceNames = Objects.requireNonNull(namespaceNames);
     this.qualifiers = Objects.requireNonNull(qualifiers);
     this.adapter = Objects.requireNonNull(adapter);
     this.provider = Objects.requireNonNull(provider);
     this.fac = Objects.requireNonNull(fac);
+    this.materializer = materializer;
+  }
+
+  /** Returns the same variable with other qualifiers. */
+  AbsoluteAttribute withQualifiers(List<Qualifier> newQualifiers) {
+    return new AbsoluteAttribute(
+        id, namespaceNames, newQualifiers, adapter, provider, fac, materializer);
   }
 
   /** ID implements the Attribute interface method. */
@@ -460,12 +505,12 @@ record AbsoluteAttribute(
     for (String nm : namespaceNames) {
       // If the variable is found, process it. Otherwise, wait until the checks to
       // determine whether the type is unknown before returning.
-      Object obj = vars.resolve(nm);
+      Object obj = VarActivation.resolveVariable(vars, nm);
       if (Activation.ABSENT != obj) {
         return resolveQualifiers(vars, obj);
       }
       // Attempt to resolve the qualified type name if the name is not a variable identifier.
-      Val typ = provider.findIdent(nm);
+      Val typ = provider.findIdent(nm.startsWith(".") ? nm.substring(1) : nm);
       if (typ != null) {
         if (qualifiers.isEmpty()) {
           return typ;
@@ -477,10 +522,12 @@ record AbsoluteAttribute(
   }
 
   Object tryResolveCurrentVar(Activation vars) {
-    if (vars instanceof VarActivation var && (namespaceNames.length > 1 || !qualifiers.isEmpty())) {
+    if (namespaceNames.length > 1 || !qualifiers.isEmpty()) {
       String localName = namespaceNames[namespaceNames.length - 1];
-      if (localName.equals(var.name)) {
-        return resolveQualifiers(vars, var.val);
+      for (Activation scope = vars; scope instanceof VarActivation var; scope = var.parent) {
+        if (localName.equals(var.name)) {
+          return resolveQualifiers(vars, var.val);
+        }
       }
     }
     return null;
@@ -488,16 +535,21 @@ record AbsoluteAttribute(
 
   private Object resolveQualifiers(Activation vars, Object obj) {
     Object op = obj;
+    if (materializer != null && !(obj instanceof Val val && isUnknownOrError(val))) {
+      op = materializer.materializeOperand(obj);
+      if (op instanceof Err) {
+        // Like an operand that is not a variable, see RelativeAttribute.
+        throw new ErrException("message: %s", op);
+      }
+    }
     for (int i = 0; i < qualifiers.size(); i++) {
       Qualifier qual = qualifiers.get(i);
       Object op2 = qualify(vars, op, qual, i == qualifiers.size() - 1);
       if (op2 instanceof Err) {
         return op2;
       }
-      if (op2 == null) {
-        break;
-      }
-      op = op2;
+      // Host lists and maps can hold Java null, which is a CEL null value.
+      op = op2 != null ? op2 : NullValue;
     }
     return op;
   }
@@ -664,7 +716,7 @@ record MaybeAttribute(
         isStr = true;
       }
     }
-    String[] augmentedNames = new String[0];
+    String[] augmentedNames = null;
     // First add the qualifier to all existing attributes in the oneof.
     for (NamespacedAttribute attr : attrs) {
       if (isStr && attr.qualifiers().isEmpty()) {
@@ -677,10 +729,9 @@ record MaybeAttribute(
       }
       attr.addQualifier(qual);
     }
-    // Next, ensure the most specific variable / type reference is searched first.
-    if (attrs.isEmpty()) {
-      attrs.add(fac.absoluteAttribute(qual.id(), augmentedNames));
-    } else {
+    // Next, ensure the most specific variable / type reference is searched first. No variable name
+    // continues after a qualifier that isn't a string.
+    if (augmentedNames != null) {
       attrs.add(0, fac.absoluteAttribute(qual.id(), augmentedNames));
     }
     return this;
@@ -704,8 +755,14 @@ record MaybeAttribute(
   @Override
   public Object resolve(Activation vars) {
     for (NamespacedAttribute attr : attrs) {
-      if (attr instanceof AbsoluteAttribute) {
-        Object result = ((AbsoluteAttribute) attr).tryResolveCurrentVar(vars);
+      AbsoluteAttribute absolute = null;
+      if (attr instanceof AbsoluteAttribute absoluteAttribute) {
+        absolute = absoluteAttribute;
+      } else if (attr instanceof AttributePattern.AttributeMatcher matcher) {
+        absolute = matcher.attribute();
+      }
+      if (absolute != null) {
+        Object result = absolute.tryResolveCurrentVar(vars);
         if (result != null) {
           return result;
         }
@@ -789,9 +846,6 @@ record RelativeAttribute(
     Object obj = v;
     for (int i = 0; i < qualifiers.size(); i++) {
       Qualifier qual = qualifiers.get(i);
-      if (obj == null) {
-        throw noSuchAttributeException(this);
-      }
       if (i == qualifiers.size() - 1 && qual instanceof ValQualifier) {
         obj = ((ValQualifier) qual).qualifyToVal(vars, obj);
       } else {
@@ -800,9 +854,10 @@ record RelativeAttribute(
       if (obj instanceof Err) {
         return obj;
       }
-    }
-    if (obj == null) {
-      throw noSuchAttributeException(this);
+      // Host objects, lists, and maps can hold Java null, which is a CEL null value.
+      if (obj == null) {
+        obj = NullValue;
+      }
     }
     return obj;
   }
@@ -868,19 +923,19 @@ final class StringQualifier implements Coster, ConstantQualifierEquator, Qualifi
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     String s = value;
     if (obj instanceof Map m) {
-      obj = m.get(s);
-      if (obj == null) {
-        if (m.containsKey(s)) {
-          return NullValue;
+      obj = HostMaps.get(m, s);
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          return noSuchKey(celValue);
         }
-        throw noSuchKeyException(s);
       }
-    } else if (isUnknown(obj)) {
-      return obj;
-    } else {
-      return refResolve(adapter, celValue, obj);
+      return obj != null ? obj : NullValue;
     }
-    return obj;
+    if (isUnknown(obj)) {
+      return obj;
+    }
+    return refResolve(adapter, celValue, obj);
   }
 
   /** Value implements the ConstantQualifier interface */
@@ -944,30 +999,34 @@ final class DoubleQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     double i = value;
     if (obj instanceof Map m) {
-      obj = m.get(i);
-      if (obj == null) {
-        obj = m.get((int) i);
+      // Only an integral value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
+      obj = HostMaps.get(m, i);
+      if (obj == HostMaps.ABSENT && intKey) {
+        obj = HostMaps.get(m, (int) i);
       }
-      if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
-          return null;
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(i);
       }
       return obj;
     }
     if (obj.getClass().isArray()) {
       int l = Array.getLength(obj);
-      if (i < 0 || i >= l) {
-        throw indexOutOfBoundsException(i);
+      if (i != (int) i || i < 0 || i >= l) {
+        // A non-integral index is an error, as for the adapted list.
+        return refResolve(adapter, celValue, obj);
       }
       obj = Array.get(obj, (int) i);
       return obj;
     }
     if (obj instanceof List list) {
       int l = list.size();
-      if (i < 0 || i >= l) {
-        throw indexOutOfBoundsException(i);
+      if (i != (int) i || i < 0 || i >= l) {
+        return refResolve(adapter, celValue, obj);
       }
       obj = list.get((int) i);
       return obj;
@@ -1041,15 +1100,20 @@ final class IntQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     long i = value;
     if (obj instanceof Map m) {
-      obj = m.get(i);
-      if (obj == null) {
-        obj = m.get((int) i);
+      // Only a value in the int range has an equal Java Integer key.
+      boolean intKey = i == (int) i;
+      obj = HostMaps.get(m, i);
+      if (obj == HostMaps.ABSENT && intKey) {
+        obj = HostMaps.get(m, (int) i);
       }
-      if (obj == null) {
-        if (m.containsKey(i) || m.containsKey((int) i)) {
-          return null;
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return HostMaps.hasOnlyKeysOf(m, Long.class, Integer.class)
+              ? noSuchKey(celValue)
+              : refResolve(adapter, celValue, m);
         }
-        throw noSuchKeyException(i);
       }
       return obj;
     }
@@ -1138,16 +1202,23 @@ final class UintQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     long i = value;
     if (obj instanceof Map m) {
-      obj = m.get(ULong.valueOf(i));
-      if (obj == null) {
-        throw noSuchKeyException(i);
+      obj = HostMaps.get(m, ULong.valueOf(i));
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          // CEL compares numeric keys across types, and the adapter may widen narrow host keys.
+          return HostMaps.hasOnlyKeysOf(m, ULong.class, ULong.class)
+              ? noSuchKey(celValue)
+              : refResolve(adapter, celValue, m);
+        }
       }
       return obj;
     }
     if (obj.getClass().isArray()) {
       int l = Array.getLength(obj);
-      if (i < 0 && i >= l) {
-        throw indexOutOfBoundsException(i);
+      // An index of 2^63 or more is negative as a signed long.
+      if (i < 0 || i >= l) {
+        return refResolve(adapter, celValue, obj);
       }
       obj = Array.get(obj, (int) i);
       return obj;
@@ -1218,12 +1289,12 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
   public Object qualify(org.projectnessie.cel.interpreter.Activation vars, Object obj) {
     boolean b = value;
     if (obj instanceof Map m) {
-      obj = m.get(b);
-      if (obj == null) {
-        if (m.containsKey(b)) {
-          return null;
+      obj = HostMaps.get(m, b);
+      if (obj == HostMaps.ABSENT) {
+        obj = HostMaps.get(m, celValue);
+        if (obj == HostMaps.ABSENT) {
+          return noSuchKey(celValue);
         }
-        throw noSuchKeyException(b);
       }
     } else if (isUnknown(obj)) {
       return obj;
@@ -1269,6 +1340,61 @@ final class BoolQualifier implements Coster, ConstantQualifierEquator {
 }
 
 /**
+ * Guarded single-key probes of host maps. A restricted map, such as a {@link java.util.TreeMap},
+ * throws for a key of another type; that counts as absent, and absent is distinguished from a
+ * present {@code null} value.
+ */
+final class HostMaps {
+  /** Returned by {@link #get} when the map has no entry for the key. */
+  static final Object ABSENT = new Object();
+
+  private HostMaps() {}
+
+  /**
+   * Looks up one key representation in a host map. Constant qualifiers probe the Java key forms
+   * first and then the CEL value, for example for {@code Map.of(stringOf("a"), intOf(1))}. A map
+   * can mix Java and CEL value keys, so this does not infer the key representation from other
+   * entries. Only numeric qualifiers fall back to the adapted map, if it can have an equal key.
+   */
+  @SuppressWarnings("rawtypes")
+  static Object get(Map m, Object key) {
+    if (m instanceof IdentityHashMap<?, ?> identityMap) {
+      return findEqual(identityMap, key);
+    }
+    try {
+      Object value = m.get(key);
+      return value != null || m.containsKey(key) ? value : ABSENT;
+    } catch (ClassCastException | NullPointerException e) {
+      // A sorted or otherwise restricted map rejects keys it cannot contain.
+      return ABSENT;
+    }
+  }
+
+  /** Finds an equal key in a map that compares its keys by identity, in contrast to CEL. */
+  static Object findEqual(IdentityHashMap<?, ?> map, Object key) {
+    for (Map.Entry<?, ?> entry : map.entrySet()) {
+      if (key.equals(entry.getKey())) {
+        return entry.getValue();
+      }
+    }
+    return ABSENT;
+  }
+
+  /**
+   * Whether all keys have one of two Java types. If both were probed, the adapted map has no equal
+   * key either, and copying the whole map to find that out is not necessary.
+   */
+  static boolean hasOnlyKeysOf(Map<?, ?> m, Class<?> type, Class<?> otherType) {
+    for (Object key : m.keySet()) {
+      if (!type.isInstance(key) && !otherType.isInstance(key)) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/**
  * Not actually a qualifier, but conformance-tests require this, although it's actually an error
  * condition.
  */
@@ -1281,10 +1407,16 @@ record NullQualifier(long id, Val celValue, TypeAdapter adapter)
     return id;
   }
 
-  /** Qualify implements the Qualifier interface method. */
+  /**
+   * Always an error, because null is neither a map key nor a list index. Returning Java {@code
+   * null} would instead mean that the entry exists and holds a CEL null value.
+   */
   @Override
   public Object qualify(Activation vars, Object obj) {
-    return null;
+    if (isUnknown(obj)) {
+      return obj;
+    }
+    return newErr("invalid qualifier type: %s", celValue.type().typeName());
   }
 
   /** Value implements the ConstantQualifier interface */
@@ -1315,8 +1447,16 @@ record NullQualifier(long id, Val celValue, TypeAdapter adapter)
  * When the field type is known this can be used to improve the speed and efficiency of field
  * resolution.
  */
-record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter)
+record FieldQualifier(
+    long id,
+    String name,
+    FieldType fieldType,
+    TypeAdapter adapter,
+    CheckedAggregateMaterializer aggregateMaterializer)
     implements Coster, ConstantQualifierEquator, ValQualifier {
+  FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter) {
+    this(id, name, fieldType, adapter, null);
+  }
 
   /** ID is an implementation of the Qualifier interface method. */
   @Override
@@ -1327,8 +1467,11 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
   /** Qualify implements the Qualifier interface method. */
   @Override
   public Object qualify(Activation vars, Object obj) {
-    if (obj instanceof Val) {
-      obj = ((Val) obj).value();
+    if (obj instanceof Val value) {
+      if (isUnknownOrError(value)) {
+        return value;
+      }
+      obj = value.value();
     }
     return fieldType.getFrom.getFrom(obj);
   }
@@ -1336,7 +1479,12 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
   @Override
   public Val qualifyToVal(Activation vars, Object obj) {
     Object value = qualify(vars, obj);
-    return adapter.nativeToValue(value);
+    if (value instanceof Val val && isUnknownOrError(val)) {
+      return val;
+    }
+    return aggregateMaterializer != null
+        ? aggregateMaterializer.materializeField(value)
+        : adapter.nativeToValue(value);
   }
 
   /** Value implements the ConstantQualifier interface */
@@ -1379,3 +1527,40 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
  * Exact aggregate field qualifier that deliberately retains the raw host value for a checked
  * aggregate source node.
  */
+final class RawExactAggregateFieldQualifier implements Coster, ConstantQualifierEquator {
+  private final FieldQualifier delegate;
+
+  RawExactAggregateFieldQualifier(long id, String name, FieldType fieldType, TypeAdapter adapter) {
+    this.delegate = new FieldQualifier(id, name, fieldType, adapter);
+  }
+
+  @Override
+  public long id() {
+    return delegate.id();
+  }
+
+  @Override
+  public Object qualify(Activation vars, Object obj) {
+    return delegate.qualify(vars, obj);
+  }
+
+  @Override
+  public Val value() {
+    return delegate.value();
+  }
+
+  @Override
+  public Cost cost() {
+    return delegate.cost();
+  }
+
+  @Override
+  public boolean qualifierValueEquals(Object value) {
+    return delegate.qualifierValueEquals(value);
+  }
+
+  @Override
+  public String toString() {
+    return "RawExactAggregateFieldQualifier{" + "delegate=" + delegate + '}';
+  }
+}

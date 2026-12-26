@@ -16,6 +16,7 @@
 package org.projectnessie.cel.common.types.pb;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
@@ -31,6 +32,7 @@ import com.google.protobuf.NullValue;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedEnum;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,7 +41,9 @@ import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.ref.FieldGetter;
 import org.projectnessie.cel.common.types.ref.FieldTester;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
+import org.projectnessie.cel.test.proto2.AccessorNames;
 
 class GeneratedFieldAccessorTest {
 
@@ -146,15 +150,45 @@ class GeneratedFieldAccessorTest {
   }
 
   @Test
+  void doesNotBindTheGetterOfAnotherField() {
+    AccessorNames message =
+        AccessorNames.newBuilder().setOneValue(19).setAliasValue(20).setEnabled(false).build();
+    ProtoTypeRegistry registry = ProtoTypeRegistry.newRegistry(AccessorNames.getDefaultInstance());
+    String typeName = message.getDescriptorForType().getFullName();
+    Map<String, Val> expected =
+        Map.of(
+            "one", intOf(0),
+            "one_value", intOf(19),
+            "alias", intOf(0),
+            "alias_value", intOf(20),
+            "enabled", False);
+    for (Message value : List.of(message, DynamicMessage.newBuilder(message).build())) {
+      expected.forEach(
+          (name, fieldValue) -> {
+            Object actual = registry.findFieldType(typeName, name).getFrom.getFrom(value);
+            assertThat(registry.nativeToValue(actual)).as(name).isEqualTo(fieldValue);
+          });
+    }
+
+    // A default value other than false doesn't prevent the use of the getter.
+    Db db = newDb();
+    db.registerMessage(AccessorNames.getDefaultInstance());
+    PbTypeDescription type = db.describeType(typeName);
+    assertThat(GeneratedFieldAccessor.create(type, type.fieldByName("enabled"))).isNotNull();
+  }
+
+  @Test
   void registryNormalizesGeneratedFieldValues() {
     TestAllTypes message =
         TestAllTypes.newBuilder()
             .setSingleUint32(-1)
+            .setSingleFixed32(Integer.MIN_VALUE)
             .setSingleUint64(Long.MIN_VALUE)
             .setStandaloneEnumValue(12_345)
             .setSingleNestedMessage(TestAllTypes.NestedMessage.newBuilder().setBb(50_000))
             .setSingleInt32Wrapper(Int32Value.of(50_000))
-            .addRepeatedUint32(-1)
+            .addAllRepeatedUint32(List.of(0, Integer.MAX_VALUE, Integer.MIN_VALUE, -1))
+            .addAllRepeatedFixed32(List.of(0, Integer.MAX_VALUE, Integer.MIN_VALUE, -1))
             .addRepeatedNestedEnumValue(12_345)
             .addRepeatedNullValue(NullValue.NULL_VALUE)
             .putMapStringString("key", "value")
@@ -166,7 +200,9 @@ class GeneratedFieldAccessorTest {
     String typeName = message.getDescriptorForType().getFullName();
 
     assertThat(registry.findFieldType(typeName, "single_uint32").getFrom.getFrom(message))
-        .isEqualTo(ULong.valueOf(0xffffffffL));
+        .isEqualTo(ULong.valueOf(0xffff_ffffL));
+    assertThat(registry.findFieldType(typeName, "single_fixed32").getFrom.getFrom(message))
+        .isEqualTo(ULong.valueOf(0x8000_0000L));
     assertThat(registry.findFieldType(typeName, "single_uint64").getFrom.getFrom(message))
         .isEqualTo(ULong.valueOf(Long.MIN_VALUE));
     assertThat(registry.findFieldType(typeName, "standalone_enum").getFrom.getFrom(message))
@@ -182,7 +218,19 @@ class GeneratedFieldAccessorTest {
                 .getFrom(TestAllTypes.getDefaultInstance()))
         .isEqualTo(NullValue.NULL_VALUE);
     assertThat(registry.findFieldType(typeName, "repeated_uint32").getFrom.getFrom(message))
-        .isEqualTo(List.of(ULong.valueOf(0xffffffffL)));
+        .isEqualTo(
+            List.of(
+                ULong.valueOf(0L),
+                ULong.valueOf(0x7fff_ffffL),
+                ULong.valueOf(0x8000_0000L),
+                ULong.valueOf(0xffff_ffffL)));
+    assertThat(registry.findFieldType(typeName, "repeated_fixed32").getFrom.getFrom(message))
+        .isEqualTo(
+            List.of(
+                ULong.valueOf(0L),
+                ULong.valueOf(0x7fff_ffffL),
+                ULong.valueOf(0x8000_0000L),
+                ULong.valueOf(0xffff_ffffL)));
     assertThat(registry.findFieldType(typeName, "repeated_nested_enum").getFrom.getFrom(message))
         .isEqualTo(List.of(12_345));
 
@@ -192,7 +240,7 @@ class GeneratedFieldAccessorTest {
     assertThat(((MapT) mapValue).get(stringOf("key"))).isEqualTo(stringOf("value"));
     MapT unsignedMap =
         (MapT) registry.findFieldType(typeName, "map_uint32_uint64").getFrom.getFrom(message);
-    assertThat(unsignedMap.get(uintOf(0xffffffffL))).isEqualTo(uintOf(Long.MIN_VALUE));
+    assertThat(unsignedMap.get(uintOf(0xffff_ffffL))).isEqualTo(uintOf(Long.MIN_VALUE));
     MapT enumMap =
         (MapT) registry.findFieldType(typeName, "map_string_enum").getFrom.getFrom(message);
     assertThat(enumMap.get(stringOf("unknown"))).isEqualTo(intOf(12_345));
@@ -201,11 +249,31 @@ class GeneratedFieldAccessorTest {
     assertThat(nullMap.get(True)).isEqualTo(intOf(0));
 
     PbObjectT object = (PbObjectT) registry.nativeToValue(message);
-    assertThat(object.get(stringOf("single_uint32"))).isEqualTo(uintOf(0xffffffffL));
+    assertThat(object.get(stringOf("single_uint32"))).isEqualTo(uintOf(0xffff_ffffL));
+    assertThat(object.get(stringOf("single_fixed32"))).isEqualTo(uintOf(0x8000_0000L));
     assertThat(object.get(stringOf("standalone_enum"))).isEqualTo(intOf(12_345));
     assertThat(object.get(stringOf("single_int32_wrapper"))).isEqualTo(intOf(50_000));
     assertThat(((Lister) object.get(stringOf("repeated_null_value"))).get(intOf(0)))
         .isEqualTo(intOf(0));
+
+    DynamicMessage dynamic =
+        DynamicMessage.newBuilder(message.getDescriptorForType()).mergeFrom(message).build();
+    assertThat(registry.findFieldType(typeName, "single_uint32").getFrom.getFrom(dynamic))
+        .isEqualTo(ULong.valueOf(0xffff_ffffL));
+    assertThat(registry.findFieldType(typeName, "single_fixed32").getFrom.getFrom(dynamic))
+        .isEqualTo(ULong.valueOf(0x8000_0000L));
+    assertThat(registry.findFieldType(typeName, "repeated_uint32").getFrom.getFrom(dynamic))
+        .isEqualTo(
+            List.of(
+                ULong.valueOf(0L),
+                ULong.valueOf(0x7fff_ffffL),
+                ULong.valueOf(0x8000_0000L),
+                ULong.valueOf(0xffff_ffffL)));
+    MapT dynamicUnsignedMap =
+        (MapT) registry.findFieldType(typeName, "map_uint32_uint64").getFrom.getFrom(dynamic);
+    assertThat(dynamicUnsignedMap.get(uintOf(0xffff_ffffL))).isEqualTo(uintOf(Long.MIN_VALUE));
+    PbObjectT dynamicObject = (PbObjectT) registry.nativeToValue(dynamic);
+    assertThat(dynamicObject.get(stringOf("single_uint32"))).isEqualTo(uintOf(0xffff_ffffL));
   }
 
   @ParameterizedTest

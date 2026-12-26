@@ -15,49 +15,99 @@
  */
 package org.projectnessie.cel.checker;
 
-import static java.util.Collections.emptyMap;
-
 import com.google.api.expr.v1alpha1.Type;
+import com.google.api.expr.v1alpha1.Type.TypeKindCase;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
+/**
+ * The types that are assigned to type parameters while an expression is checked.
+ *
+ * <p>The type is public for historical compatibility, but exposes no public construction or
+ * mutation API and is not an external checker extension point.
+ */
 public final class Mapping {
 
-  private final Map<String, Type> mapping;
-  private final Map<Type, String> typeKeys;
+  /** Number of types that a type may consist of, for example 3 for {@code map(string, int)}. */
+  static final int MAX_TYPE_SIZE = 1_000;
 
-  private Mapping(Map<String, Type> srcMapping, Map<Type, String> srcTypeKeys) {
-    // Looks overly complicated, but prevents a bunch of j.u.HashMap.resize() operations.
-    // The copy() operation is called very often when a script's being checked, so this saves
-    // quite a lot.
-    // The formula "* 4 / 3 + 1" prevents the HashMap from resizing, assuming the
-    // default-load-factor of .75 (-> 3/4).
-    this.mapping = new HashMap<>(srcMapping.size() * 4 / 3 + 1);
-    this.mapping.putAll(srcMapping);
-    this.typeKeys = new HashMap<>(srcTypeKeys.size() * 4 / 3 + 1);
-    this.typeKeys.putAll(srcTypeKeys);
+  private static final int NO_LIMIT = Integer.MAX_VALUE;
+
+  private final Map<String, Type> mapping = new HashMap<>();
+
+  /** The changes of the current attempt, which are reverted if it fails. */
+  private final List<Undo> undo = new ArrayList<>();
+
+  private final int maxTypeSize;
+  private long remainingSteps;
+
+  private record Undo(String typeParam, Type previous) {}
+
+  private Mapping(int maxTypeSize) {
+    this.maxTypeSize = maxTypeSize;
   }
 
+  /** A mapping for the types of declarations, whose size is not limited. */
   static Mapping newMapping() {
-    return new Mapping(emptyMap(), emptyMap());
+    return new Mapping(NO_LIMIT);
   }
 
-  private String keyForType(Type t) {
-    // The lookup by `Type` called very often when a script's being checked, so this saves
-    // quite a lot.
-    return typeKeys.computeIfAbsent(t, Types::typeKey);
+  /**
+   * A mapping for the types of expressions.
+   *
+   * <p>The size of a type can grow exponentially with the length of an expression. Each {@code
+   * .map(i, {i: i})} doubles it, for example.
+   */
+  static Mapping newLimitedMapping() {
+    return new Mapping(MAX_TYPE_SIZE);
   }
 
-  void add(Type from, Type to) {
-    mapping.put(keyForType(from), to);
+  /** Assigns a type to a type parameter. */
+  void add(Type typeParam, Type type) {
+    String name = typeParam.getTypeParam();
+    undo.add(new Undo(name, mapping.put(name, type)));
   }
 
-  Type find(Type from) {
-    return mapping.get(keyForType(from));
+  /** Returns the type assigned to a type parameter, {@code null} for all other types. */
+  Type find(Type type) {
+    return type != null && type.getTypeKindCase() == TypeKindCase.TYPE_PARAM
+        ? mapping.get(type.getTypeParam())
+        : null;
   }
 
-  Mapping copy() {
-    return new Mapping(mapping, typeKeys);
+  /** Reverts all changes made by the function if it returns {@code false}. */
+  boolean attempt(BooleanSupplier function) {
+    undo.clear();
+    // Each part of a type can be visited more than once, for each parameter that it is assigned to.
+    remainingSteps = 10L * maxTypeSize;
+    boolean success = function.getAsBoolean();
+    if (!success) {
+      for (int i = undo.size() - 1; i >= 0; i--) {
+        Undo change = undo.get(i);
+        if (change.previous() == null) {
+          mapping.remove(change.typeParam());
+        } else {
+          mapping.put(change.typeParam(), change.previous());
+        }
+      }
+    }
+    undo.clear();
+    return success;
+  }
+
+  /** Must be called before the parts of a type are visited to substitute its type parameters. */
+  void startSubstitution() {
+    remainingSteps = maxTypeSize;
+  }
+
+  /** Must be called for each visited part of a type. */
+  void step() {
+    if (--remainingSteps < 0) {
+      throw new TypeSizeException(maxTypeSize);
+    }
   }
 
   @Override
@@ -68,5 +118,12 @@ public final class Mapping {
 
     result.append("}");
     return result.toString();
+  }
+
+  /** The type of an expression is too large. */
+  static final class TypeSizeException extends RuntimeException {
+    private TypeSizeException(int limit) {
+      super(String.format("expression type size exceeds limit: %d", limit));
+    }
   }
 }
