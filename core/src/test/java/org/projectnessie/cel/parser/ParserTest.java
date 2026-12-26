@@ -27,6 +27,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.common.CELError;
@@ -1390,6 +1391,21 @@ class ParserTest {
       })
   void malformedTripleQuotedStringsAreErrors(String source) {
     assertThat(Parser.parseAllMacros(Source.newTextSource(source)).hasErrors()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"!-1", "-!true", "!-x", "-!-1", "!!-x", "1 + -!x"})
+  void mixedUnaryOperatorsAreErrors(String source) {
+    assertThat(Parser.parseAllMacros(Source.newTextSource(source)).hasErrors()).isTrue();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"!x,!x", "!!x,x", "!!!x,!x", "-x,-x", "--x,x", "---x,-x"})
+  void repeatedUnaryOperatorsCancelInPairs(String source, String expected) {
+    ParseResult parsed = Parser.parseAllMacros(Source.newTextSource(source));
+
+    assertThat(parsed.hasErrors()).isFalse();
+    assertThat(Unparser.unparse(parsed.getExpr(), parsed.getSourceInfo())).isEqualTo(expected);
   }
 
   @Test

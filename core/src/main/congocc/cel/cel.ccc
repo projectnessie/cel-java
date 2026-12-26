@@ -44,7 +44,7 @@ Multiplicative :
   ;
 
 Unary :
-  (<EXCLAM> | <MINUS>)* Member
+  [(<EXCLAM>)+ | (<MINUS>)+] Member
   ;
 
 Member :
