@@ -29,6 +29,7 @@ import static org.projectnessie.cel.common.types.Overflow.moduloInt64Checked;
 import static org.projectnessie.cel.common.types.Overflow.multiplyInt64Checked;
 import static org.projectnessie.cel.common.types.Overflow.negateInt64Checked;
 import static org.projectnessie.cel.common.types.Overflow.subtractInt64Checked;
+import static org.projectnessie.cel.common.types.StringT.compareCodePoints;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
@@ -1094,7 +1095,7 @@ final class NativeScalarComparison extends EvalBinary implements NativeBooleanCa
     }
     String fastLeft = requireNonNull(leftValue, "native string capability returned null");
     String fastRight = requireNonNull(rightValue, "native string capability returned null");
-    return comparison.test(fastLeft.compareTo(fastRight));
+    return comparison.test(compareCodePoints(fastLeft, fastRight));
   }
 
   private boolean slowComparison(Val leftValue, Val rightValue) {

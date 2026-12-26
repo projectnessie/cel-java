@@ -235,6 +235,51 @@ public class CELTest {
     assertThat(env.program(unchecked).eval(input).getVal()).isSameAs(True);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        // U+10000 and later are surrogate pairs in Java, and greater than U+E000 to U+FFFF.
+        "s < t",
+        "s <= t",
+        "!(s > t)",
+        "!(s >= t)",
+        "t > s",
+        "dyn(s) < dyn(t)",
+        "'a' + s < 'a' + t",
+        "bytes(s) < bytes(t)",
+        "'\\uD7FF' < t",
+        "t < '\\U00010001'",
+        "s < s + 'a' && t < t + 'a'"
+      })
+  void stringFunctions(String expression) {
+    Env env =
+        newEnv(declarations(Decls.newVar("s", Decls.String), Decls.newVar("t", Decls.String)));
+    AstIssuesTuple compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).describedAs("%s", compiled.getIssues()).isFalse();
+    for (EvalOption option : List.of(OptTrackState, OptExhaustiveEval, OptOptimize)) {
+      assertThat(
+              env.program(compiled.getAst(), evalOptions(option))
+                  .eval(Map.of("s", "\uFFFF", "t", "\uD800\uDC00"))
+                  .getVal())
+          .isSameAs(True);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"dyn(s) < n", "dyn(s) >= n", "!(dyn(s) < n)", "dyn('a') < dyn(null)"})
+  void stringsAreNotComparableWithNull(String expression) {
+    Env env = newEnv(declarations(Decls.newVar("s", Decls.String), Decls.newVar("n", Decls.Dyn)));
+    AstIssuesTuple compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).describedAs("%s", compiled.getIssues()).isFalse();
+    Map<String, Object> variables = new HashMap<>();
+    variables.put("s", "a");
+    variables.put("n", null);
+    for (EvalOption option : List.of(OptTrackState, OptExhaustiveEval, OptOptimize)) {
+      assertThat(env.program(compiled.getAst(), evalOptions(option)).eval(variables).getVal())
+          .hasToString("no such overload: string.compare(null_type)");
+    }
+  }
+
   @Test
   void valuesOfDifferentTypesAreUnequal() {
     List<String> values =

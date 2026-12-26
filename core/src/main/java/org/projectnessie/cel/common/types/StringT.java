@@ -166,12 +166,35 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
     }
   }
 
+  /**
+   * Compares two strings by code point, which is also the order of their UTF-8 bytes. {@link
+   * String#compareTo(String)} compares UTF-16 units, and so orders code points from {@code U+10000}
+   * before {@code U+E000} to {@code U+FFFF}.
+   */
+  public static int compareCodePoints(String left, String right) {
+    int result = left.compareTo(right);
+    if (result != 0) {
+      int length = Math.min(left.length(), right.length());
+      for (int i = 0; i < length; i++) {
+        char l = left.charAt(i);
+        char r = right.charAt(i);
+        if (l != r) {
+          boolean leftSurrogate = Character.isSurrogate(l);
+          if (leftSurrogate != Character.isSurrogate(r)) {
+            return leftSurrogate ? 1 : -1;
+          }
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
   /** Compare implements traits.Comparer.Compare. */
   @Override
   public Val compare(Val other) {
     return switch (other.type().typeEnum()) {
-      case String -> intOfCompare(s.compareTo(((StringT) other).s));
-      case Null -> False;
+      case String -> intOfCompare(compareCodePoints(s, ((StringT) other).s));
       default -> noSuchOverload(this, "compare", other);
     };
   }
