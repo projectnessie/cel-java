@@ -122,6 +122,9 @@ public final class Parser {
           "expression code point size exceeds limit: size: %d, limit %d",
           codePointCount,
           options.getExpressionSizeCodePointLimit());
+    } else if (source.content().isEmpty()) {
+      // The generated parser fails to describe an error in an empty text.
+      errors.syntaxError(endLocation(""), "Unexpected end of input.");
     } else {
       CelGrammarParser parser = new CelGrammarParser(source.description(), source.content());
       parser.setMaxDepth(options.getMaxRecursionDepth());
@@ -129,7 +132,13 @@ public final class Parser {
         parser.Start();
         expr = new AstBuilder(helper, errors).exprVisit(firstExpressionNode(parser.rootNode()));
       } catch (ParseException e) {
-        errors.syntaxError(location(e.getLocation()), e.getMessage());
+        if (e.hitEOF()) {
+          // The parser reports the end of the input at the first line and column.
+          String message = e.getMessage().replace(" at " + e.getLocation().getLocation(), "");
+          errors.syntaxError(endLocation(source.content()), message);
+        } else {
+          errors.syntaxError(location(e.getLocation()), e.getMessage());
+        }
       } catch (RecursionError e) {
         errors.reportError(e, Location.NoLocation, "%s", e.getMessage());
       }
@@ -151,6 +160,12 @@ public final class Parser {
       }
     }
     return root;
+  }
+
+  private static Location endLocation(String content) {
+    int line = 1 + (int) content.chars().filter(c -> c == '\n').count();
+    int lineStart = content.lastIndexOf('\n') + 1;
+    return Location.newLocation(line, content.codePointCount(lineStart, content.length()));
   }
 
   private static Location location(Node node) {

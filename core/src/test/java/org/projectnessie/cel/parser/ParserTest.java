@@ -30,6 +30,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.projectnessie.cel.Env;
 import org.projectnessie.cel.common.CELError;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.Source;
@@ -757,7 +758,7 @@ class ParserTest {
         "75",
         "{",
         "",
-        "ERROR: <input>:1:1: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '}', '(', '.', ',', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n"
+        "ERROR: <input>:1:2: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '}', '(', '.', ',', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n"
             + " | {\n"
             + " | .^",
         "",
@@ -1262,7 +1263,7 @@ class ParserTest {
         "127",
         "--",
         "",
-        "ERROR: <input>:1:1: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n"
+        "ERROR: <input>:1:3: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n"
             + " | --\n"
             + " | ..^\n"
             + "ERROR: <input>:1:3: Syntax error: no viable alternative at input '-'\n"
@@ -1306,6 +1307,34 @@ class ParserTest {
    *     location for syntax failures; it is "" if the parse is expected to be successful.
    * @param l contains the expected source adorned debug output of the expression tree.
    */
+  @ParameterizedTest
+  @MethodSource
+  void locationOfError(String expression, String expected) {
+    Env env = Env.newEnv();
+    Env.AstIssuesTuple result = env.parse(expression);
+    if (!result.hasIssues()) {
+      result = env.check(result.getAst());
+    }
+    assertThat(result.getIssues().toString()).startsWith("ERROR: <input>:" + expected);
+  }
+
+  static Stream<Arguments> locationOfError() {
+    return Stream.of(
+        // The first character of a line
+        arguments("1 +\nfoo", "2:1: undeclared reference to 'foo'"),
+        arguments("\nfoo", "2:1: undeclared reference to 'foo'"),
+        arguments("1 +\n\n foo", "3:2: undeclared reference to 'foo'"),
+        // The end of the expression
+        arguments("x +", "1:4: Syntax error: "),
+        arguments("1.", "1:3: Syntax error: "),
+        arguments("1 +\n2 +", "2:4: Syntax error: "),
+        arguments("1 +\n", "2:1: Syntax error: "),
+        arguments("'\uD83D\uDE00' +", "1:6: Syntax error: "),
+        arguments("", "1:1: Syntax error: "),
+        arguments(" ", "1:2: Syntax error: "),
+        arguments("// x", "1:5: Syntax error: "));
+  }
+
   @ParameterizedTest
   @MethodSource("testCases")
   void parseTest(String num, String i, String p, String e, String l) {

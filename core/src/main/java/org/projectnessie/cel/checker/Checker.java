@@ -912,7 +912,7 @@ public final class Checker {
     if (offset != null) {
       int col = offset;
       for (Integer lineOffset : sourceInfo.getLineOffsetsList()) {
-        if (lineOffset < offset) {
+        if (lineOffset <= offset) {
           line++;
           col = offset - lineOffset;
         } else {
