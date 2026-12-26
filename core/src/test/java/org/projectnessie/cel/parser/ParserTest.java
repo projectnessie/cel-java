@@ -17,14 +17,18 @@ package org.projectnessie.cel.parser;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import com.google.api.expr.v1alpha1.Expr;
 import com.google.api.expr.v1alpha1.Expr.CreateStruct.Entry;
 import com.google.api.expr.v1alpha1.Expr.ExprKindCase;
 import com.google.api.expr.v1alpha1.SourceInfo;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.common.CELError;
 import org.projectnessie.cel.common.Location;
 import org.projectnessie.cel.common.Source;
@@ -1333,6 +1337,59 @@ class ParserTest {
   private static String firstErrorLocation(String errors) {
     int locationStart = "ERROR: <input>:".length();
     return errors.substring(0, errors.indexOf(": ", locationStart));
+  }
+
+  /** Each source has the literals {@code first} and {@code second} as the operands of a call. */
+  @SuppressWarnings("unused")
+  static Stream<Arguments> tripleQuotedStringsEndAtTheClosingDelimiter() {
+    return Stream.of(
+        arguments("'''a''' + '''b'''", "a", "b"),
+        arguments("\"\"\"a\"\"\" + \"\"\"b\"\"\"", "a", "b"),
+        arguments("'''a''' + \"\"\"b\"\"\"", "a", "b"),
+        arguments("r'''a''' + r'''b'''", "a", "b"),
+        arguments("R\"\"\"a\"\"\" + R\"\"\"b\"\"\"", "a", "b"),
+        arguments("'''''' + ''''''", "", ""),
+        arguments("r'''''' + r\"\"\"\"\"\"", "", ""),
+        arguments("'''a'b''c''' + ''''d'''", "a'b''c", "'d"),
+        arguments("\"\"\"a\"b\"\"c\"\"\" + \"\"\"\"\"d\"\"\"", "a\"b\"\"c", "\"\"d"),
+        arguments("r'''a'b''c''' + r''''d'''", "a'b''c", "'d"),
+        arguments("'''a\nb''' + '''\n'''", "a\nb", "\n"),
+        arguments("'''a\\'''' + '''\"'''", "a'", "\""),
+        arguments("r'''a\\''' + r'''\\'''", "a\\", "\\"),
+        arguments("'''a''' + 'b'", "a", "b"),
+        arguments("'' + '''b'''", "", "b"));
+  }
+
+  @ParameterizedTest
+  @MethodSource
+  void tripleQuotedStringsEndAtTheClosingDelimiter(String source, String first, String second) {
+    for (String prefix : new String[] {"", "b"}) {
+      String literals = prefix + source.replace(" + ", " + " + prefix);
+      ParseResult parsed = Parser.parseAllMacros(Source.newTextSource(literals));
+      assertThat(parsed.getErrors().getErrors()).describedAs(literals).isEmpty();
+      assertThat(parsed.getExpr().getCallExpr().getArgsList())
+          .describedAs(literals)
+          .extracting(
+              arg ->
+                  prefix.isEmpty()
+                      ? arg.getConstExpr().getStringValue()
+                      : arg.getConstExpr().getBytesValue().toStringUtf8())
+          .containsExactly(first, second);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "'''a''''",
+        "\"\"\"a\"\"\"\"",
+        "r'''a''''",
+        "'''a''",
+        "r\"\"\"a\"\"",
+        "'''a''' '''b'''"
+      })
+  void malformedTripleQuotedStringsAreErrors(String source) {
+    assertThat(Parser.parseAllMacros(Source.newTextSource(source)).hasErrors()).isTrue();
   }
 
   @Test

@@ -63,8 +63,12 @@ TOKEN #Literal :
   | <#ESC_SEQ : <ESC_CHAR_SEQ> | <ESC_BYTE_SEQ> | <ESC_UNI_SEQ> | <ESC_OCT_SEQ>>
   | <#DQ_CHAR : <ESC_SEQ> | ~["\\", "\"", "\n", "\r"]>
   | <#SQ_CHAR : <ESC_SEQ> | ~["\\", "'", "\n", "\r"]>
-  | <#TDQ_CHAR : <ESC_SEQ> | ~["\\"]>
-  | <#TSQ_CHAR : <ESC_SEQ> | ~["\\"]>
+  // The lexer takes the longest match, so the content must not contain the closing delimiter: at most
+  // two quotes can precede another character.
+  | <#TDQ_CHAR : ("\"")? ("\"")? (<ESC_SEQ> | ~["\\", "\""])>
+  | <#TSQ_CHAR : ("'")? ("'")? (<ESC_SEQ> | ~["\\", "'"])>
+  | <#RAW_TDQ_CHAR : ("\"")? ("\"")? ~["\""]>
+  | <#RAW_TSQ_CHAR : ("'")? ("'")? ~["'"]>
   | <STRING :
         "\"" (<DQ_CHAR>)* "\""
       | "'" (<SQ_CHAR>)* "'"
@@ -72,8 +76,8 @@ TOKEN #Literal :
       | "'''" (<TSQ_CHAR>)* "'''"
       | ["r", "R"] "\"" (~["\"", "\n", "\r"])* "\""
       | ["r", "R"] "'" (~["'", "\n", "\r"])* "'"
-      | ["r", "R"] "\"\"\"" (~[])* "\"\"\""
-      | ["r", "R"] "'''" (~[])* "'''"
+      | ["r", "R"] "\"\"\"" (<RAW_TDQ_CHAR>)* "\"\"\""
+      | ["r", "R"] "'''" (<RAW_TSQ_CHAR>)* "'''"
     >
   | <BYTES : ["b", "B"] <STRING>>
   ;

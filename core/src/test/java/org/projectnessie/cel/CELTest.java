@@ -107,6 +107,19 @@ import org.projectnessie.cel.parser.Macro;
 public class CELTest {
 
   @Test
+  void conditionsAfterATripleQuotedStringAreEvaluated() {
+    Env env =
+        newEnv(
+            declarations(Decls.newVar("role", Decls.String), Decls.newVar("tenant", Decls.String)));
+    AstIssuesTuple compiled = env.compile("role != '''guest''' && tenant == '''mine'''");
+    assertThat(compiled.hasIssues()).isFalse();
+    Program program = env.program(compiled.getAst());
+
+    assertThat(program.eval(mapOf("role", "user", "tenant", "other")).getVal()).isSameAs(False);
+    assertThat(program.eval(mapOf("role", "user", "tenant", "mine")).getVal()).isSameAs(True);
+  }
+
+  @Test
   void AstToProto() {
     Env stdEnv = newEnv(declarations(Decls.newVar("a", Decls.Dyn), Decls.newVar("b", Decls.Dyn)));
     AstIssuesTuple astIss = stdEnv.parse("a + b");
