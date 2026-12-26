@@ -68,6 +68,9 @@ import com.google.api.expr.v1alpha1.Expr.Call;
 import com.google.api.expr.v1alpha1.Expr.Ident;
 import com.google.api.expr.v1alpha1.ParsedExpr;
 import com.google.api.expr.v1alpha1.Type;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,6 +80,8 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env.AstIssuesTuple;
 import org.projectnessie.cel.Program.EvalResult;
 import org.projectnessie.cel.checker.Decls;
@@ -1029,6 +1034,60 @@ public class CELTest {
     assertThat(expr)
         .isEqualTo(
             "123 == u && 123 == u && 123 == u && 123 == u && 123 == u && 123 == u && 123 == u");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "true && u",
+        "u || false",
+        "(i == 1 && u) || i == 2",
+        // An operand that fails, or that is not a bool, can still decide the result.
+        "1 / 0 == 1 && u",
+        "u && 1 / 0 == 1",
+        "xs[7] == 1 || u",
+        "u || xs[7] == 1",
+        "dyn(5) || u",
+        "u && dyn(5)",
+        "(1 / 0 == 1 || u) && u",
+        // Global calls with a known and an unknown argument
+        "size([i, n]) == 2 && u",
+        "string(i + n) == '2'",
+        "timestamp(i + n) == timestamp(2)",
+        "size(string(n) + 'x') == size(s)",
+        "s.startsWith(string(n))"
+      })
+  void residualHasTheSameResultAsTheOriginal(String expression) {
+    Env env =
+        newEnv(
+            declarations(
+                Decls.newVar("u", Decls.Bool),
+                Decls.newVar("n", Decls.Dyn),
+                Decls.newVar("i", Decls.Int),
+                Decls.newVar("s", Decls.String),
+                Decls.newVar("xs", Decls.newListType(Decls.Int))));
+    Map<String, Object> known = Map.of("i", 1L, "s", "1x", "xs", List.of(1L));
+    Ast ast = env.compile(expression).getAst();
+    EvalResult partial =
+        env.program(ast, evalOptions(OptPartialEval, OptTrackState))
+            .eval(partialVars(known, attributePattern("u"), attributePattern("n")));
+    assertThat(partial.getVal()).isInstanceOf(UnknownT.class);
+
+    Ast residual = env.residualAst(ast, partial.getEvalDetails());
+
+    for (boolean u : new boolean[] {true, false}) {
+      Map<String, Object> all = new HashMap<>(known);
+      all.put("u", u);
+      all.put("n", 1L);
+      Val expected = env.program(ast).eval(all).getVal();
+      Val actual = env.program(residual).eval(all).getVal();
+      assertThat(isError(actual))
+          .as("%s, u=%s", astToString(residual), u)
+          .isEqualTo(isError(expected));
+      if (!isError(expected)) {
+        assertThat(actual).as("%s, u=%s", astToString(residual), u).isEqualTo(expected);
+      }
+    }
   }
 
   @Test

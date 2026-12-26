@@ -20,6 +20,7 @@ package org.projectnessie.cel.interpreter;
 //  common subexpressions.
 
 import static org.projectnessie.cel.common.types.BoolT.True;
+import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
 import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 
@@ -38,6 +39,7 @@ import java.util.List;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.ref.Type;
+import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
 import org.projectnessie.cel.common.types.traits.Mapper;
@@ -179,12 +181,14 @@ public final class AstPruner {
     }
 
     Call call = node.getCallExpr();
-    // We know result is unknown, so we have at least one unknown arg
-    // and if one side is a known value, we know we can ignore it.
-    if (existsWithKnownValue(call.getArgs(0).getId())) {
+    // The result is unknown, so at least one operand is unknown. The other one can be ignored only
+    // if it does not change the result. An error or a value that is not a bool does: the residual
+    // must fail as well, unless the unknown operand decides the result.
+    Val identity = boolOf(call.getFunction().equals(Operator.LogicalAnd.id));
+    if (value(call.getArgs(0).getId()) == identity) {
       return call.getArgs(1);
     }
-    if (existsWithKnownValue(call.getArgs(1).getId())) {
+    if (value(call.getArgs(1).getId()) == identity) {
       return call.getArgs(0);
     }
     return null;
@@ -209,8 +213,7 @@ public final class AstPruner {
 
   Expr maybePruneFunction(Expr node) {
     Call call = node.getCallExpr();
-    if (call.getFunction().equals(Operator.LogicalOr.id)
-        || call.getFunction().equals(Operator.LogicalAnd.id)) {
+    if (isLogical(call)) {
       return maybePruneAndOr(node);
     }
     if (call.getFunction().equals(Operator.Conditional.id)) {
@@ -264,27 +267,24 @@ public final class AstPruner {
         for (int i = 0; i < args.size(); i++) {
           Expr arg = args.get(i);
           newArgs.add(arg);
+          if (isLogical(call) && isKnownNonBool(arg)) {
+            // A literal, for example 5 for dyn(5), would not type-check as an operand.
+            continue;
+          }
           Expr newArg = prune(arg);
           if (newArg != null && newArg != arg) {
             prunedCall = true;
             newArgs.set(i, newArg);
           }
         }
-        Call newCall =
-            Call.newBuilder()
-                .setFunction(call.getFunction())
-                .setTarget(call.getTarget())
-                .addAllArgs(newArgs)
-                .build();
-        Expr newTarget = prune(call.getTarget());
-        if (newTarget != null && newTarget != call.getTarget()) {
-          prunedCall = true;
-          newCall =
-              Call.newBuilder()
-                  .setFunction(call.getFunction())
-                  .setTarget(newTarget)
-                  .addAllArgs(newArgs)
-                  .build();
+        Call.Builder newCall = call.toBuilder().clearArgs().addAllArgs(newArgs);
+        // Setting the default target of a global call would turn it into a receiver call.
+        if (call.hasTarget()) {
+          Expr newTarget = prune(call.getTarget());
+          if (newTarget != null && newTarget != call.getTarget()) {
+            prunedCall = true;
+            newCall.setTarget(newTarget);
+          }
         }
         if (prunedCall) {
           return Expr.newBuilder().setId(node.getId()).setCallExpr(newCall).build();
@@ -377,14 +377,19 @@ public final class AstPruner {
     return state.value(id);
   }
 
+  private static boolean isLogical(Call call) {
+    return call.getFunction().equals(Operator.LogicalOr.id)
+        || call.getFunction().equals(Operator.LogicalAnd.id);
+  }
+
+  private boolean isKnownNonBool(Expr expr) {
+    Val val = value(expr.getId());
+    return val != null && !isUnknownOrError(val) && val.type().typeEnum() != TypeEnum.Bool;
+  }
+
   boolean existsWithUnknownValue(long id) {
     Val val = value(id);
     return isUnknown(val);
-  }
-
-  boolean existsWithKnownValue(long id) {
-    Val val = value(id);
-    return val != null && !isUnknown(val);
   }
 
   long nextID() {
