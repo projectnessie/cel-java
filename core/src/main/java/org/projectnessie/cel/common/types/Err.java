@@ -95,22 +95,29 @@ public final class Err extends BaseVal {
   }
 
   /**
-   * NewErr creates a new Err described by the format string and args. TODO: Audit the use of this
-   * function and standardize the error messages and codes.
+   * NewErr creates a new Err described by the format string and args. Without args, the format
+   * string is the message. TODO: Audit the use of this function and standardize the error messages
+   * and codes.
    */
   public static Val newErr(String format, Object... args) {
-    return new Err(format(format, args));
+    return new Err(message(format, args));
   }
 
   /**
-   * NewErr creates a new Err described by the format string and args. TODO: Audit the use of this
-   * function and standardize the error messages and codes.
+   * NewErr creates a new Err described by the format string and args. Without args, the format
+   * string is the message. TODO: Audit the use of this function and standardize the error messages
+   * and codes.
    */
   public static Val newErr(Throwable cause, String format, Object... args) {
     if (cause instanceof ErrException) {
       return ((ErrException) cause).getErr();
     }
-    return new Err(format(format, args), cause);
+    return new Err(message(format, args), cause);
+  }
+
+  /** Messages of exceptions can contain any character, and must not be used as a format. */
+  private static String message(String format, Object... args) {
+    return args.length == 0 ? format : format(format, args);
   }
 
   /**
@@ -188,7 +195,7 @@ public final class Err extends BaseVal {
     private final Object[] args;
 
     public ErrException(String format, Object... args) {
-      super(format(format, args));
+      super(message(format, args));
       this.format = format;
       this.args = args;
     }

@@ -17,13 +17,20 @@ package org.projectnessie.cel.types.jackson;
 
 import static java.util.Collections.singletonMap;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.ObjectT;
 import org.projectnessie.cel.tools.Script;
+import org.projectnessie.cel.tools.ScriptException;
+import org.projectnessie.cel.tools.ScriptExecutionException;
 import org.projectnessie.cel.tools.ScriptHost;
 import org.projectnessie.cel.types.jackson.types.ClassWithEnum;
 import org.projectnessie.cel.types.jackson.types.ClassWithEnum.ClassEnum;
@@ -140,5 +147,51 @@ public class Jackson2ScriptHostTest {
 
     assertThat(script.executeWithActivation(Integer.class, singletonMap("param", val)))
         .isEqualTo(ClassEnum.VAL_2.ordinal());
+  }
+
+  public static class Child {
+    public int number;
+  }
+
+  public static class Node {
+    public int number = 1;
+    public Child child;
+    public List<Child> children = new ArrayList<>();
+
+    public int getBroken() {
+      throw new IllegalStateException("100% broken");
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "has(n.child.number); ",
+        "has(n.broken); 100% broken",
+        "has(n.children[0].number); ",
+        "n.children.all(c, has(c.number)); "
+      })
+  void failingPresenceTest(String expression, String message) throws Exception {
+    Node node = new Node();
+    node.children.add(null);
+    for (String absorbed : List.of(" || true", " || n.number == 1")) {
+      assertThat(executeWithNode(expression + absorbed, node)).isTrue();
+    }
+    assertThat(executeWithNode("has(n.child) && has(n.child.number)", node)).isFalse();
+    assertThatThrownBy(() -> executeWithNode(expression, node))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessageContaining(message == null ? "" : message);
+  }
+
+  private static Boolean executeWithNode(String expression, Node node) throws ScriptException {
+    return ScriptHost.newBuilder()
+        .registry(JacksonRegistry.newRegistry())
+        .build()
+        .buildScript(expression)
+        .withDeclarations(Decls.newVar("n", Decls.newObjectType(Node.class.getName())))
+        .withTypes(Node.class)
+        .build()
+        .executeWithActivation(Boolean.class, singletonMap("n", node));
   }
 }

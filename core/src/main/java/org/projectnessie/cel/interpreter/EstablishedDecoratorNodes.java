@@ -429,14 +429,23 @@ final class EvalExhaustiveConditional extends AbstractEval implements Coster {
   @Override
   public Val eval(org.projectnessie.cel.interpreter.Activation ctx) {
     Val cVal = attr.expr().eval(ctx);
-    Object tVal = attr.truthy().resolve(ctx);
-    Object fVal = attr.falsy().resolve(ctx);
+    // Both branches are evaluated, but only the failure of the selected one matters.
+    Val tVal = evalBranch(attr.truthy(), ctx);
+    Val fVal = evalBranch(attr.falsy(), ctx);
     if (cVal == True) {
-      return adapter.nativeToValue(tVal);
+      return tVal;
     } else if (cVal == False) {
-      return adapter.nativeToValue(fVal);
+      return fVal;
     } else {
       return noSuchOverload(null, Operator.Conditional.id, cVal);
+    }
+  }
+
+  private Val evalBranch(Attribute branch, org.projectnessie.cel.interpreter.Activation ctx) {
+    try {
+      return adapter.nativeToValue(branch.resolve(ctx));
+    } catch (Exception e) {
+      return newErr(e, e.toString());
     }
   }
 
