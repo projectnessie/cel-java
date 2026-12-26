@@ -38,8 +38,10 @@ import com.google.api.expr.v1alpha1.Reference;
 import com.google.api.expr.v1alpha1.Type;
 import com.google.api.expr.v1alpha1.Type.PrimitiveType;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.containers.Container;
 import org.projectnessie.cel.common.operators.Operator;
@@ -83,6 +85,8 @@ final class Planner implements InterpretablePlanner {
   private final PlanningPolicy policy;
   private final InterpretableDecorator[] decorators;
   private int planDepth;
+  private Expr rootExpr;
+  private Set<Long> localVariables;
 
   Planner(
       Dispatcher disp,
@@ -119,6 +123,10 @@ final class Planner implements InterpretablePlanner {
   @Override
   public Interpretable plan(Expr expr) {
     boolean root = planDepth == 0;
+    if (root) {
+      rootExpr = expr;
+      localVariables = null;
+    }
     planDepth++;
     try {
       Interpretable result =
@@ -222,13 +230,12 @@ final class Planner implements InterpretablePlanner {
     // Check to see whether the type map indicates this is a type name. All types should be
     // registered with the provider.
     Type cType = typeMap.get(id);
-    if (cType != null && cType.getType() != Type.getDefaultInstance()) {
+    if (cType != null && cType.getType() != Type.getDefaultInstance() && !isLocalVariable(id)) {
       Val cVal = provider.findIdent(providerName);
-      if (cVal == null) {
-        throw new IllegalStateException(
-            String.format("reference to undefined type: %s", providerName));
+      if (cVal != null) {
+        return newConstValue(id, cVal);
       }
-      return newConstValue(id, cVal);
+      // It is a variable that has a type as its value.
     }
 
     // Otherwise, evaluate the checked top-level variable directly for ordinary plans. Decorated
@@ -257,6 +264,59 @@ final class Planner implements InterpretablePlanner {
       return new EvalIdent(id, identName, adapter, partialEval());
     }
     return new EvalAttr(adapter, attrFactory.absoluteAttribute(id, identName));
+  }
+
+  /** Tests whether an identifier is a loop variable or an accumulator. */
+  private boolean isLocalVariable(long id) {
+    if (localVariables == null) {
+      Set<Long> ids = new HashSet<>();
+      collectLocalVariables(rootExpr, Set.of(), ids);
+      localVariables = ids;
+    }
+    return localVariables.contains(id);
+  }
+
+  private static void collectLocalVariables(Expr expr, Set<String> names, Set<Long> ids) {
+    switch (expr.getExprKindCase()) {
+      case IDENT_EXPR -> {
+        if (names.contains(expr.getIdentExpr().getName())) {
+          ids.add(expr.getId());
+        }
+      }
+      case SELECT_EXPR -> collectLocalVariables(expr.getSelectExpr().getOperand(), names, ids);
+      case CALL_EXPR -> {
+        Call call = expr.getCallExpr();
+        collectLocalVariables(call.getTarget(), names, ids);
+        for (Expr arg : call.getArgsList()) {
+          collectLocalVariables(arg, names, ids);
+        }
+      }
+      case LIST_EXPR -> {
+        for (Expr element : expr.getListExpr().getElementsList()) {
+          collectLocalVariables(element, names, ids);
+        }
+      }
+      case STRUCT_EXPR -> {
+        for (Entry entry : expr.getStructExpr().getEntriesList()) {
+          collectLocalVariables(entry.getMapKey(), names, ids);
+          collectLocalVariables(entry.getValue(), names, ids);
+        }
+      }
+      case COMPREHENSION_EXPR -> {
+        Comprehension fold = expr.getComprehensionExpr();
+        collectLocalVariables(fold.getIterRange(), names, ids);
+        collectLocalVariables(fold.getAccuInit(), names, ids);
+        Set<String> resultNames = new HashSet<>(names);
+        resultNames.add(fold.getAccuVar());
+        collectLocalVariables(fold.getResult(), resultNames, ids);
+        Set<String> loopNames = new HashSet<>(resultNames);
+        loopNames.add(fold.getIterVar());
+        loopNames.add(fold.getIterVar2());
+        collectLocalVariables(fold.getLoopCondition(), loopNames, ids);
+        collectLocalVariables(fold.getLoopStep(), loopNames, ids);
+      }
+      default -> {}
+    }
   }
 
   /**

@@ -49,6 +49,8 @@ class EvalFailuresTest {
               Decls.newVar("isNull", message()),
               Decls.newVar("m", message()),
               Decls.newVar("messages", Decls.newListType(message())),
+              Decls.newVar("t", Decls.newTypeType(Decls.Int)),
+              Decls.newVar("types", Decls.newListType(Decls.newTypeType(Decls.Int))),
               Decls.newFunction(
                   "fail",
                   Decls.newOverload(
@@ -142,6 +144,27 @@ class EvalFailuresTest {
     assertThat(evalInAllModes(expression + " || i == 0")).allMatch(val -> val == True);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        // Variables that have a type as their value.
+        "t == int && int == t",
+        "types == [int, string]",
+        "types.exists(x, x == type('a')) && !types.exists(x, x == bool)",
+        "[int, string].map(x, x) == [int, string]",
+        "[int, string].filter(x, x == t) == [int]",
+        "[int, string].all(x, [x].all(y, x == y))",
+        "[type(i)].map(x, x)[0] == int",
+        // A loop variable can have the name of a type.
+        "[string].map(int, int) == [string]",
+        "[string].all(int, int == string)",
+        "[int].map(int, int) == [int]",
+        "[int].all(x, [string].all(int, int != x))"
+      })
+  void variablesWithTypes(String expression) {
+    assertThat(evalInAllModes(expression)).describedAs(expression).allMatch(val -> val == True);
+  }
+
   private static List<Val> evalInAllModes(String expression) {
     List<Val> results = new ArrayList<>();
     for (ProgramOption[] options : MODES) {
@@ -157,6 +180,12 @@ class EvalFailuresTest {
     variables.put("isNull", null);
     variables.put("m", TestAllTypes.getDefaultInstance());
     variables.put("messages", List.of());
+    variables.put("t", org.projectnessie.cel.common.types.IntT.IntType);
+    variables.put(
+        "types",
+        List.of(
+            org.projectnessie.cel.common.types.IntT.IntType,
+            org.projectnessie.cel.common.types.StringT.StringType));
     variables.put(
         "full",
         (java.util.function.Supplier<Object>)
