@@ -91,13 +91,31 @@ class ProtoValuesTest {
         "TestAllTypes{repeated_nested_enum: [1, 4294967297]}",
         "TestAllTypes{repeated_nested_enum: [2147483648]}",
         "TestAllTypes{map_string_enum: {'a': 4294967297}}",
-        "google.protobuf.UInt32Value{value: 18446744073709551615u}"
+        "google.protobuf.UInt32Value{value: 18446744073709551615u}",
+        // A required field is missing.
+        "TestRequired{}",
+        "has(TestRequired{}.required_int32)",
+        "[TestRequired{}]"
       })
   void invalidMessageLiterals(String expression) {
     for (TypeRegistry types : List.of(generatedTypes(), descriptorTypes())) {
       assertThat(eval(types, expression, TestAllTypes.getDefaultInstance()))
           .isInstanceOf(Err.class);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "TestAllTypes{map_string_struct: {'a': {'b': 1.0}}}.map_string_struct['a'].b == 1.0",
+        "TestAllTypes{map_string_list_value: {'a': [1.0]}}.map_string_list_value['a'] == [1.0]",
+        "TestAllTypes{repeated_struct: [{'b': 1.0}]}.repeated_struct[0].b == 1.0",
+        "TestAllTypes{repeated_list_value: [[1.0], []]}.repeated_list_value == [[1.0], []]",
+        "TestRequired{required_int32: 0}.required_int32 == 0"
+      })
+  void messageLiterals(String expression) {
+    assertThat(eval(generatedTypes(), expression, TestAllTypes.getDefaultInstance()))
+        .isSameAs(True);
   }
 
   @Test

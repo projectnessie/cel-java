@@ -73,6 +73,7 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
+import com.google.protobuf.UninitializedMessageException;
 import com.google.protobuf.Value;
 import com.google.protobuf.WireFormat;
 import java.lang.reflect.Array;
@@ -373,7 +374,12 @@ public final class ProtoTypeRegistry
     if (err != null) {
       return err;
     }
-    Message msg = builder.build();
+    Message msg;
+    try {
+      msg = builder.build();
+    } catch (UninitializedMessageException e) {
+      return newErr(e, "invalid message of type '%s': %s", typeName, e.getMessage());
+    }
     return nativeToValue(msg);
   }
 
@@ -491,7 +497,9 @@ public final class ProtoTypeRegistry
       case "google.protobuf.FloatValue" -> FloatValue.class;
       case "google.protobuf.Int32Value" -> Int32Value.class;
       case "google.protobuf.Int64Value" -> Int64Value.class;
+      case "google.protobuf.ListValue" -> ListValue.class;
       case "google.protobuf.StringValue" -> StringValue.class;
+      case "google.protobuf.Struct" -> Struct.class;
       case "google.protobuf.Timestamp" -> Timestamp.class;
       case "google.protobuf.UInt32Value" -> UInt32Value.class;
       case "google.protobuf.UInt64Value" -> UInt64Value.class;
