@@ -27,8 +27,9 @@ import org.projectnessie.cel.common.types.ref.Val;
  *
  * <p>{@link #eval(Object)} is an unrestricted fast path. Use {@link #evalCancelable(Object,
  * ResourceLimits)} for cooperative elapsed-time, executing-thread CPU/allocation, and cancellation
- * controls. Neither path imposes a result-size or retained-heap limit, so hosts accepting untrusted
- * expressions or inputs remain responsible for suitable admission policy and isolation.
+ * controls, or an {@link EvalBudget} to apply them to many evaluations together. No path imposes a
+ * result-size or retained-heap limit, so hosts accepting untrusted expressions or inputs remain
+ * responsible for suitable admission policy and isolation.
  */
 public interface Program {
 
@@ -106,6 +107,26 @@ public interface Program {
    */
   default CancelableEval evalCancelable(Object vars, ResourceLimits limits) {
     return ProgramControls.newEvaluation(this, vars, limits);
+  }
+
+  /**
+   * Evaluates this program within a budget that is shared with other evaluations.
+   *
+   * <p>Evaluation is the same as {@link #eval(Object)}, except that cancellation and limit
+   * exhaustion throw {@link OperationAbortedException}. This is much cheaper for short evaluations
+   * than {@link #evalCancelable(Object, ResourceLimits)}.
+   *
+   * @param vars evaluation input
+   * @param scope open scope of an {@link EvalBudget}
+   * @return the CEL value and per-evaluation details
+   * @throws NullPointerException if {@code scope} is {@code null}
+   * @throws OperationAbortedException if a control outcome is observed or the budget has ended
+   * @throws IllegalStateException if the scope is closed or belongs to another thread
+   * @throws UnsupportedOperationException if a third-party program implementation does not support
+   *     controlled evaluation
+   */
+  default EvalResult eval(Object vars, EvalBudget.Scope scope) {
+    return ProgramControls.evaluate(this, vars, scope);
   }
 
   /**
