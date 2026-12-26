@@ -433,9 +433,15 @@ public class CELTest {
         "[1].transformMap(k, k, true, 1)   ; duplicate variable name: k",
         "[1].all(__result__, v, true)      ; iteration variable overwrites accumulator variable",
         "[1].all(k, __result__, true)      ; iteration variable overwrites accumulator variable",
+        "[1].all(__result__, true)         ; iteration variable overwrites accumulator variable",
+        "[1].exists(__result__, true)      ; iteration variable overwrites accumulator variable",
+        "[1].exists_one(__result__, true)  ; iteration variable overwrites accumulator variable",
+        "[1].map(__result__, 1)            ; iteration variable overwrites accumulator variable",
+        "[1].map(__result__, true, 1)      ; iteration variable overwrites accumulator variable",
+        "[1].filter(__result__, true)      ; iteration variable overwrites accumulator variable",
         "[1].all(k, 1, true)               ; argument must be a simple name"
       })
-  void twoVariableMacrosCheckTheirVariables(String expression, String message) {
+  void macrosCheckTheirVariables(String expression, String message) {
     AstIssuesTuple astIss = newEnv().parse(expression);
     assertThat(astIss.hasIssues()).isTrue();
     assertThat(astIss.getIssues().getErrors())

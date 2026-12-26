@@ -191,6 +191,7 @@ public final class Macro {
       Location location = eh.offsetLocation(args.get(0).getId());
       throw new ErrorWithLocation(location, "argument must be a simple name");
     }
+    checkNotAccumulator(eh, args.get(0), v);
 
     Supplier<Expr> accuIdent = () -> eh.ident(AccumulatorName);
 
@@ -282,6 +283,7 @@ public final class Macro {
     if (v == null) {
       throw new ErrorWithLocation(null, "argument is not an identifier");
     }
+    checkNotAccumulator(eh, args.get(0), v);
 
     Expr fn;
     Expr filter;
@@ -310,6 +312,7 @@ public final class Macro {
     if (v == null) {
       throw new ErrorWithLocation(null, "argument is not an identifier");
     }
+    checkNotAccumulator(eh, args.get(0), v);
 
     Expr filter = args.get(1);
     Expr accuExpr = eh.ident(AccumulatorName);
@@ -493,11 +496,15 @@ public final class Macro {
     if (name == null) {
       throw new ErrorWithLocation(eh.offsetLocation(arg.getId()), "argument must be a simple name");
     }
+    checkNotAccumulator(eh, arg, name);
+    return name;
+  }
+
+  private static void checkNotAccumulator(ExprHelper eh, Expr arg, String name) {
     if (name.equals(AccumulatorName)) {
       throw new ErrorWithLocation(
           eh.offsetLocation(arg.getId()), "iteration variable overwrites accumulator variable");
     }
-    return name;
   }
 
   static String extractIdent(Expr e) {
