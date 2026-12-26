@@ -45,6 +45,7 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
+import com.google.protobuf.UnknownFieldSet;
 import com.google.protobuf.Value;
 import dev.cel.expr.conformance.proto2.TestAllTypes;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
@@ -54,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.projectnessie.cel.Env;
 import org.projectnessie.cel.EnvOption;
@@ -314,6 +316,134 @@ class ProtoValuesTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        // The fields in the payload are serialized in another order.
+        "any-order; true",
+        "any-nan; false",
+        "any-prefix; true",
+        "any-unknown-type; true",
+        "any-unknown-type-other; false",
+        "nan; false",
+        "nested-nan; false",
+        "zeros; true",
+        "zero-unset; false",
+        "map; true",
+        "map-other-key; false",
+        "map-other-value; false",
+        "map-nan; false",
+        "list-size; false",
+        "unknown-field; true",
+        "unknown-field-other; false",
+        "enum; true",
+        "extension; true",
+        "extension-other; false"
+      })
+  void equality(String name, boolean expected) {
+    Message[] pair = equalityPair(name);
+    Val result = expected ? True : False;
+    Val inverse = expected ? False : True;
+    for (TypeRegistry types : List.of(generatedTypes(), descriptorTypes())) {
+      for (Message left : List.of(pair[0], dynamic(pair[0]))) {
+        for (Message right : List.of(pair[1], dynamic(pair[1]))) {
+          assertThat(eval(types, "m == n", left, right)).isSameAs(result);
+          assertThat(eval(types, "n == m", left, right)).isSameAs(result);
+          assertThat(eval(types, "m != n", left, right)).isSameAs(inverse);
+          assertThat(eval(types, "[m] == [n]", left, right)).isSameAs(result);
+          assertThat(eval(types, "m in [n]", left, right)).isSameAs(result);
+        }
+      }
+    }
+  }
+
+  private static Message[] equalityPair(String name) {
+    TestAllTypes.Builder a = TestAllTypes.newBuilder();
+    TestAllTypes.Builder b = TestAllTypes.newBuilder();
+    ByteString int64 = TestAllTypes.newBuilder().setSingleInt64(7).build().toByteString();
+    ByteString string = TestAllTypes.newBuilder().setSingleString("s").build().toByteString();
+    String url = "type.googleapis.com/" + PACKAGE + ".TestAllTypes";
+    switch (name) {
+      case "any-order" -> {
+        a.setSingleAny(any(url, int64.concat(string)));
+        b.setSingleAny(any(url, string.concat(int64)));
+      }
+      case "any-prefix" -> {
+        a.setSingleAny(any(url, int64));
+        b.setSingleAny(any("example.com/" + PACKAGE + ".TestAllTypes", int64));
+      }
+      case "any-nan" -> {
+        a.setSingleAny(Any.pack(DoubleValue.of(Double.NaN)));
+        b.setSingleAny(Any.pack(DoubleValue.of(Double.NaN)));
+      }
+      case "any-unknown-type" -> {
+        a.setSingleAny(any("x/unknown.Type", int64));
+        b.setSingleAny(any("x/unknown.Type", int64));
+      }
+      case "any-unknown-type-other" -> {
+        a.setSingleAny(any("x/unknown.Type", int64));
+        b.setSingleAny(any("x/unknown.Type", string));
+      }
+      case "nan" -> {
+        a.setSingleDouble(Double.NaN);
+        b.setSingleDouble(Double.NaN);
+      }
+      case "nested-nan" -> {
+        a.addRepeatedFloat(Float.NaN);
+        b.addRepeatedFloat(Float.NaN);
+      }
+      case "zeros" -> {
+        a.setSingleDouble(0.0).setSingleFloat(-0.0f);
+        b.setSingleDouble(-0.0).setSingleFloat(0.0f);
+      }
+      case "zero-unset" -> a.setSingleInt32(0);
+      case "map" -> {
+        a.putMapStringInt64("a", 1).putMapStringInt64("b", 2).putMapUint32Uint32(-1, -1);
+        b.putMapUint32Uint32(-1, -1).putMapStringInt64("b", 2).putMapStringInt64("a", 1);
+      }
+      case "map-other-key" -> {
+        a.putMapStringInt64("a", 1);
+        b.putMapStringInt64("b", 1);
+      }
+      case "map-other-value" -> {
+        a.putMapStringInt64("a", 1);
+        b.putMapStringInt64("a", 2);
+      }
+      case "map-nan" -> {
+        a.putMapStringDouble("a", Double.NaN);
+        b.putMapStringDouble("a", Double.NaN);
+      }
+      case "list-size" -> {
+        a.addRepeatedInt32(1);
+        b.addRepeatedInt32(1).addRepeatedInt32(1);
+      }
+      case "unknown-field" -> {
+        a.setUnknownFields(StringValue.of("x").toBuilder().getUnknownFields());
+        a.mergeUnknownFields(unknownField(1));
+        b.mergeUnknownFields(unknownField(1));
+      }
+      case "unknown-field-other" -> {
+        a.mergeUnknownFields(unknownField(1));
+        b.mergeUnknownFields(unknownField(2));
+      }
+      case "enum" -> {
+        a.setStandaloneEnum(TestAllTypes.NestedEnum.BAR);
+        b.setStandaloneEnum(TestAllTypes.NestedEnum.BAR);
+      }
+      case "extension" -> {
+        a.setExtension(TestAllTypesExtensions.int32Ext, 1);
+        b.setExtension(TestAllTypesExtensions.int32Ext, 1);
+      }
+      case "extension-other" -> {
+        a.setExtension(TestAllTypesExtensions.int32Ext, 1);
+        b.setExtension(TestAllTypesExtensions.int32Ext, 2);
+      }
+      default -> throw new IllegalArgumentException(name);
+    }
+    return new Message[] {a.build(), b.build()};
+  }
+
   /** Two pools have different descriptors for the same types. */
   @Test
   void messagesFromAnotherPool() throws Exception {
@@ -338,6 +468,26 @@ class ProtoValuesTest {
       assertThat(eval(types, "proto.hasExt(m, 'test.extra')", set)).isSameAs(True);
       assertThat(eval(types, "proto.getExt(m, 'test.extra') == 'actual'", set)).isSameAs(True);
     }
+
+    Descriptor type = registered.findMessageTypeByName("Extended");
+    Descriptor otherType = other.findMessageTypeByName("Extended");
+    Message left =
+        DynamicMessage.newBuilder(type).setField(type.findFieldByName("name"), "x").build();
+    Message right =
+        DynamicMessage.newBuilder(otherType)
+            .setField(otherType.findFieldByName("name"), "x")
+            .build();
+    assertThat(eval(types, "m == n", left, right)).isSameAs(True);
+  }
+
+  private static UnknownFieldSet unknownField(long value) {
+    return UnknownFieldSet.newBuilder()
+        .addField(100_000, UnknownFieldSet.Field.newBuilder().addVarint(value).build())
+        .build();
+  }
+
+  private static Any any(String typeUrl, ByteString value) {
+    return Any.newBuilder().setTypeUrl(typeUrl).setValue(value).build();
   }
 
   private static FileDescriptor extensionFile() throws DescriptorValidationException {

@@ -771,6 +771,10 @@ public final class ProtoTypeRegistry
     return TypeAdapterSupport.nativeToValue(value);
   }
 
+  Db db() {
+    return pbdb;
+  }
+
   void registerAllTypes(FileDescription fd) {
     for (String typeName : fd.getTypeNames()) {
       registerType(newObjectTypeValue(typeName));
