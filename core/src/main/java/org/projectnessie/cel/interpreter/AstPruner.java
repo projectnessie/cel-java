@@ -88,8 +88,44 @@ public final class AstPruner {
   }
 
   public static Expr pruneAst(Expr expr, EvalState state) {
-    AstPruner pruner = new AstPruner(state, 1);
+    AstPruner pruner = new AstPruner(state, maxId(expr) + 1);
     return pruner.prune(expr);
+  }
+
+  /** New ids must differ from all ids in the tree, also from those that were not evaluated. */
+  private static long maxId(Expr expr) {
+    long max = expr.getId();
+    switch (expr.getExprKindCase()) {
+      case SELECT_EXPR -> max = Math.max(max, maxId(expr.getSelectExpr().getOperand()));
+      case CALL_EXPR -> {
+        max = Math.max(max, maxId(expr.getCallExpr().getTarget()));
+        for (Expr arg : expr.getCallExpr().getArgsList()) {
+          max = Math.max(max, maxId(arg));
+        }
+      }
+      case LIST_EXPR -> {
+        for (Expr element : expr.getListExpr().getElementsList()) {
+          max = Math.max(max, maxId(element));
+        }
+      }
+      case STRUCT_EXPR -> {
+        for (Entry entry : expr.getStructExpr().getEntriesList()) {
+          max = Math.max(max, entry.getId());
+          max = Math.max(max, maxId(entry.getMapKey()));
+          max = Math.max(max, maxId(entry.getValue()));
+        }
+      }
+      case COMPREHENSION_EXPR -> {
+        Comprehension comprehension = expr.getComprehensionExpr();
+        max = Math.max(max, maxId(comprehension.getIterRange()));
+        max = Math.max(max, maxId(comprehension.getAccuInit()));
+        max = Math.max(max, maxId(comprehension.getLoopCondition()));
+        max = Math.max(max, maxId(comprehension.getLoopStep()));
+        max = Math.max(max, maxId(comprehension.getResult()));
+      }
+      default -> {}
+    }
+    return max;
   }
 
   static Expr createLiteral(long id, Constant val) {
@@ -307,7 +343,7 @@ public final class AstPruner {
         if (prunedList) {
           return Expr.newBuilder()
               .setId(node.getId())
-              .setListExpr(CreateList.newBuilder().addAllElements(newElems))
+              .setListExpr(list.toBuilder().clearElements().addAllElements(newElems))
               .build();
         }
         break;
@@ -393,12 +429,6 @@ public final class AstPruner {
   }
 
   long nextID() {
-    while (true) {
-      if (state.value(nextExprID) != null) {
-        nextExprID++;
-      } else {
-        return nextExprID++;
-      }
-    }
+    return nextExprID++;
   }
 }

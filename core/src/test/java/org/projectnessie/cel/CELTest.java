@@ -275,6 +275,8 @@ public class CELTest {
         "t && h.`a-b` == 5",
         "t && has(h.`a-b`)",
         "t && [?optional.of(1), 2] == [i]",
+        "t && [?optional.of(1), 1 + 1, i] == [1, 2, 1]",
+        "t && {?'a': optional.of(1), 'b': 1 + 1, 'c': i} == {'a': 1, 'b': 2, 'c': 1}",
         "t && h.?`a-b`.orValue(1) == i",
         "t && h[?'x'].orValue(1) == i",
         "t && (-i).max(i) == i",
@@ -1319,7 +1321,15 @@ public class CELTest {
         "string(i + n) == '2'",
         "timestamp(i + n) == timestamp(2)",
         "size(string(n) + 'x') == size(s)",
-        "s.startsWith(string(n))"
+        "s.startsWith(string(n))",
+        // Macros
+        "[1, 2].exists(x, x == n && i == 1) && u",
+        "u && xs.map(x, x + n) == [1 + 1]",
+        "[n, n].all(x, x == i) || u",
+        "xs.exists(x, [x, i, n].size() == 3 && has({'a': n}.a)) && u",
+        // New literals next to operands that were not evaluated
+        "['a' + s, 'b', [u ? i : 7]].size() == 3 && u",
+        "size([s + 'a', [i, i + 1], {'a': i + 1}, u ? i : n]) == 4"
       })
   void residualHasTheSameResultAsTheOriginal(String expression) {
     Env env =
@@ -1346,10 +1356,10 @@ public class CELTest {
       Val expected = env.program(ast).eval(all).getVal();
       Val actual = env.program(residual).eval(all).getVal();
       assertThat(isError(actual))
-          .as("%s, u=%s", astToString(residual), u)
+          .as("%s, u=%s", residual.getExpr(), u)
           .isEqualTo(isError(expected));
       if (!isError(expected)) {
-        assertThat(actual).as("%s, u=%s", astToString(residual), u).isEqualTo(expected);
+        assertThat(actual).as("%s, u=%s", residual.getExpr(), u).isEqualTo(expected);
       }
     }
   }

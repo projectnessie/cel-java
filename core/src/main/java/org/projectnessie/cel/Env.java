@@ -417,6 +417,9 @@ public final class Env {
    * <p>Note, the expression ids within the residual AST generated through this method have no
    * correlation to the expression ids of the original AST.
    *
+   * <p>A residual AST that contains a macro like {@code exists()} can be evaluated, but not be
+   * converted to a string, because the parser replaces macros by comprehensions.
+   *
    * <p>See the PartialVars helper for how to construct a PartialActivation.
    *
    * <p>TODO: Consider adding an option to generate a Program.Residual to avoid round-tripping to an
@@ -424,19 +427,45 @@ public final class Env {
    */
   public Ast residualAst(Ast a, EvalDetails details) {
     Expr pruned = pruneAst(a.getExpr(), details.getState());
-    String expr = astToString(parsedExprToAst(ParsedExpr.newBuilder().setExpr(pruned).build()));
-    AstIssuesTuple parsedIss = parse(expr);
-    if (parsedIss.hasIssues()) {
-      throw parsedIss.getIssues().err();
+    Ast residual;
+    if (containsComprehension(pruned)) {
+      // There is no source text for a comprehension.
+      residual = new Ast(pruned, a.getSourceInfo(), a.getSource());
+    } else {
+      String expr = astToString(parsedExprToAst(ParsedExpr.newBuilder().setExpr(pruned).build()));
+      AstIssuesTuple parsedIss = parse(expr);
+      if (parsedIss.hasIssues()) {
+        throw parsedIss.getIssues().err();
+      }
+      residual = parsedIss.ast;
     }
     if (!a.isChecked()) {
-      return parsedIss.ast;
+      return residual;
     }
-    AstIssuesTuple checkedIss = check(parsedIss.ast);
+    AstIssuesTuple checkedIss = check(residual);
     if (checkedIss.hasIssues()) {
       throw checkedIss.getIssues().err();
     }
     return checkedIss.ast;
+  }
+
+  private static boolean containsComprehension(Expr expr) {
+    return switch (expr.getExprKindCase()) {
+      case COMPREHENSION_EXPR -> true;
+      case SELECT_EXPR -> containsComprehension(expr.getSelectExpr().getOperand());
+      case CALL_EXPR ->
+          containsComprehension(expr.getCallExpr().getTarget())
+              || expr.getCallExpr().getArgsList().stream().anyMatch(Env::containsComprehension);
+      case LIST_EXPR ->
+          expr.getListExpr().getElementsList().stream().anyMatch(Env::containsComprehension);
+      case STRUCT_EXPR ->
+          expr.getStructExpr().getEntriesList().stream()
+              .anyMatch(
+                  entry ->
+                      containsComprehension(entry.getMapKey())
+                          || containsComprehension(entry.getValue()));
+      default -> false;
+    };
   }
 
   /** configure applies a series of EnvOptions to the current environment. */
