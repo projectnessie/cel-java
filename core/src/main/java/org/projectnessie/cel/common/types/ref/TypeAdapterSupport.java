@@ -18,6 +18,8 @@ package org.projectnessie.cel.common.types.ref;
 import static org.projectnessie.cel.common.types.BytesT.bytesOf;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
+import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
+import static org.projectnessie.cel.common.types.Err.errTimestampOutOfRange;
 import static org.projectnessie.cel.common.types.Err.rangeError;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.ListT.newDoubleArrayList;
@@ -31,7 +33,6 @@ import static org.projectnessie.cel.common.types.ListT.newValArrayList;
 import static org.projectnessie.cel.common.types.MapT.newJSONStruct;
 import static org.projectnessie.cel.common.types.MapT.newMaybeWrappedMap;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
-import static org.projectnessie.cel.common.types.TimestampT.ZoneIdZ;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
@@ -45,6 +46,7 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -56,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.types.BoolT;
 import org.projectnessie.cel.common.types.DoubleT;
@@ -95,10 +98,19 @@ public final class TypeAdapterSupport {
     NativeToValueExact.put(Duration.class, (a, value) -> durationOf((Duration) value));
     NativeToValueExact.put(
         com.google.protobuf.Duration.class,
-        (a, value) -> durationOf((com.google.protobuf.Duration) value));
-    NativeToValueExact.put(Timestamp.class, (a, value) -> timestampOf((Timestamp) value));
-    NativeToValueExact.put(ZonedDateTime.class, (a, value) -> timestampOf((ZonedDateTime) value));
-    NativeToValueExact.put(Instant.class, (a, value) -> timestampOf((Instant) value));
+        (a, value) ->
+            checkedTime(
+                () -> durationOf((com.google.protobuf.Duration) value), errDurationOutOfRange));
+    NativeToValueExact.put(
+        Timestamp.class,
+        (a, value) -> checkedTime(() -> timestampOf((Timestamp) value), errTimestampOutOfRange));
+    NativeToValueExact.put(
+        ZonedDateTime.class,
+        (a, value) ->
+            checkedTime(() -> timestampOf((ZonedDateTime) value), errTimestampOutOfRange));
+    NativeToValueExact.put(
+        Instant.class,
+        (a, value) -> checkedTime(() -> timestampOf((Instant) value), errTimestampOutOfRange));
     NativeToValueExact.put(int[].class, (a, value) -> newIntArrayList(a, (int[]) value));
     NativeToValueExact.put(long[].class, (a, value) -> newLongArrayList(a, (long[]) value));
     NativeToValueExact.put(double[].class, (a, value) -> newDoubleArrayList(a, (double[]) value));
@@ -118,6 +130,15 @@ public final class TypeAdapterSupport {
           EnumValueDescriptor e = (EnumValueDescriptor) value;
           return intOf(e.getNumber());
         });
+  }
+
+  /** Host values can be outside of the range that {@code java.time} supports. */
+  private static Val checkedTime(Supplier<Val> conversion, Val outOfRange) {
+    try {
+      return conversion.get();
+    } catch (ArithmeticException | DateTimeException e) {
+      return outOfRange;
+    }
   }
 
   public static Val maybeNativeToValue(TypeAdapter a, Object value) {
@@ -150,17 +171,12 @@ public final class TypeAdapterSupport {
       return bytesOf((ByteString) value);
     }
 
-    if (value instanceof Instant) {
-      return timestampOf(((Instant) value).atZone(ZoneIdZ));
+    if (value instanceof Date date) {
+      // java.sql.Date and java.sql.Time don't support toInstant().
+      return timestampOf(Instant.ofEpochMilli(date.getTime()));
     }
-    if (value instanceof ZonedDateTime) {
-      return timestampOf((ZonedDateTime) value);
-    }
-    if (value instanceof Date) {
-      return timestampOf(((Date) value).toInstant().atZone(ZoneIdZ));
-    }
-    if (value instanceof Calendar) {
-      return timestampOf(((Calendar) value).toInstant().atZone(ZoneIdZ));
+    if (value instanceof Calendar calendar) {
+      return timestampOf(calendar.toInstant());
     }
 
     return null;

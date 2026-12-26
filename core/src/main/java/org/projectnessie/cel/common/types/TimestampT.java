@@ -45,6 +45,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
 import java.time.format.SignStyle;
 import java.time.temporal.ChronoField;
 import java.time.zone.ZoneRulesException;
@@ -90,19 +91,89 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
 
   public static final ZoneId ZoneIdZ = ZoneId.of("Z");
 
+  /**
+   * Parses an RFC 3339 timestamp, such as {@code 2023-08-26T12:39:00.5-07:00}.
+   *
+   * <p>Digits of the fraction below a nanosecond are ignored. Use {@link #rangeCheck()} to check
+   * that the result is in the supported range.
+   *
+   * @throws DateTimeException if the text isn't an RFC 3339 timestamp, or the date doesn't exist
+   */
   public static TimestampT timestampOf(String s) {
-    // String parsing is a bit more complex here.
-    // If the fraction of the second is 3 digits long, it's considered as milliseconds.
-    // If the fraction of the second is 6 digits long, it's considered as microseconds.
-    // If the fraction of the second is 9 digits long, it's considered as nanoseconds.
-    // This is mostly to help with Java's behavior across different Java versions with String
-    // representations, which can have 3 (fraction as millis), 6 (fraction as micros) or
-    // 9 (fraction as nanos) digits. I.e. this implementation accepts these format patterns:
-    //  yyyy-mm-ddThh:mm:ssZ
-    //  yyyy-mm-ddThh:mm:ss.mmmZ
-    //  yyyy-mm-ddThh:mm:ss.uuuuuuZ
-    //  yyyy-mm-ddThh:mm:ss.nnnnnnnnnZ
-    return timestampOf(rfc3339fractionFormatter.parse(s, ZonedDateTime::from));
+    int length = s.length();
+    int year = 4;
+    // Years with more digits are out of range, which is another error than an invalid text.
+    while (year < length && year < 9 && s.charAt(0) != '0' && isDigit(s.charAt(year))) {
+      year++;
+    }
+    if (length < year + 16
+        || s.charAt(year) != '-'
+        || s.charAt(year + 3) != '-'
+        || s.charAt(year + 6) != 'T'
+        || s.charAt(year + 9) != ':'
+        || s.charAt(year + 12) != ':') {
+      throw invalidTimestamp(s, 0);
+    }
+    int pos = year + 15;
+    int nanos = 0;
+    if (s.charAt(pos) == '.') {
+      int start = ++pos;
+      int unit = 100_000_000;
+      for (; pos < length && isDigit(s.charAt(pos)); pos++) {
+        nanos += (s.charAt(pos) - '0') * unit;
+        unit /= 10;
+      }
+      if (pos == start) {
+        throw invalidTimestamp(s, pos);
+      }
+    }
+    int offsetSeconds;
+    if (pos == length - 1 && s.charAt(pos) == 'Z') {
+      offsetSeconds = 0;
+    } else if (pos == length - 6
+        && (s.charAt(pos) == '+' || s.charAt(pos) == '-')
+        && s.charAt(pos + 3) == ':') {
+      // ZoneOffset has a smaller range than the offsets of RFC 3339.
+      int hours = parseDigits(s, pos + 1, 2);
+      int minutes = parseDigits(s, pos + 4, 2);
+      if (hours > 23 || minutes > 59) {
+        throw invalidTimestamp(s, pos);
+      }
+      offsetSeconds = (hours * 60 + minutes) * (s.charAt(pos) == '-' ? -60 : 60);
+    } else {
+      throw invalidTimestamp(s, pos);
+    }
+    return new TimestampT(
+        LocalDateTime.of(
+                parseDigits(s, 0, year),
+                parseDigits(s, year + 1, 2),
+                parseDigits(s, year + 4, 2),
+                parseDigits(s, year + 7, 2),
+                parseDigits(s, year + 10, 2),
+                parseDigits(s, year + 13, 2),
+                nanos)
+            .minusSeconds(offsetSeconds)
+            .atZone(ZoneIdZ));
+  }
+
+  private static int parseDigits(String s, int start, int count) {
+    int value = 0;
+    for (int i = start; i < start + count; i++) {
+      char c = s.charAt(i);
+      if (!isDigit(c)) {
+        throw invalidTimestamp(s, i);
+      }
+      value = value * 10 + (c - '0');
+    }
+    return value;
+  }
+
+  private static boolean isDigit(char c) {
+    return c >= '0' && c <= '9';
+  }
+
+  private static DateTimeParseException invalidTimestamp(String s, int index) {
+    return new DateTimeParseException("Cannot parse timestamp '" + s + "'", s, index);
   }
 
   public static TimestampT timestampOf(Instant t) {
@@ -110,14 +181,13 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
   }
 
   public static TimestampT timestampOf(Timestamp t) {
-    LocalDateTime ldt = LocalDateTime.ofEpochSecond(t.getSeconds(), t.getNanos(), ZoneOffset.UTC);
-    ZonedDateTime zdt = ZonedDateTime.of(ldt, ZoneIdZ);
-    return new TimestampT(zdt);
+    return timestampOf(Instant.ofEpochSecond(t.getSeconds(), t.getNanos()));
   }
 
+  /** Returns the timestamp for an instant. The time zone of the argument is not kept. */
   public static TimestampT timestampOf(ZonedDateTime t) {
     // Note that this function does not validate that time.Time is in our supported range.
-    return new TimestampT(t);
+    return new TimestampT(t.withZoneSameInstant(ZoneIdZ));
   }
 
   private static final Map<String, Function<ZonedDateTime, Val>> timestampZeroArgOverloads =
@@ -317,29 +387,6 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
           .appendOffset("+HH:MM", "Z")
           .toFormatter();
 
-  /** This is the only {@link DateTimeFormatterBuilder} used to parse a string. */
-  private static final DateTimeFormatter rfc3339fractionFormatter =
-      new DateTimeFormatterBuilder()
-          .parseLenient()
-          .appendValue(ChronoField.YEAR, 4, 5, SignStyle.EXCEEDS_PAD)
-          .parseStrict()
-          .appendLiteral('-')
-          .appendValue(ChronoField.MONTH_OF_YEAR, 2)
-          .appendLiteral('-')
-          .appendValue(ChronoField.DAY_OF_MONTH, 2)
-          .appendLiteral('T')
-          .appendValue(ChronoField.HOUR_OF_DAY, 2)
-          .appendLiteral(':')
-          .appendValue(ChronoField.MINUTE_OF_HOUR, 2)
-          .appendLiteral(':')
-          .appendValue(ChronoField.SECOND_OF_MINUTE, 2)
-          .optionalStart()
-          .appendLiteral('.')
-          .appendFraction(ChronoField.NANO_OF_SECOND, 1, 9, false)
-          .optionalEnd()
-          .appendOffset("+HH:MM", "Z")
-          .toFormatter();
-
   /** Equal implements ref.Val.Equal. */
   @Override
   public Val equal(Val other) {
@@ -444,7 +491,8 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
   }
 
   static Val timestampGetDayOfWeek(ZonedDateTime t) {
-    return intOf(t.getDayOfWeek().getValue());
+    // CEL counts from Sunday = 0, java.time from Monday = 1.
+    return intOf(t.getDayOfWeek().getValue() % 7);
   }
 
   static Val timestampGetHours(ZonedDateTime t) {
@@ -527,8 +575,7 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
    *       digit ( digit ) ) )}, which is more flexible than {@link ZoneOffset#of(String)
    *       ZoneOffset.of(String)}, or a
    *   <li>zone ID, as returned by {@link ZoneId#of(String) ZoneId.of(String)}, or a
-   *   <li>time zone, as returned by {@link TimeZone#getTimeZone(String)
-   *       TimeZone.getTimeZone(String).toZoneId()}.
+   *   <li>short name in {@link ZoneId#SHORT_IDS}.
    * </ul>
    */
   static ZoneId parseTz(String tz) {
@@ -570,8 +617,12 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
     try {
       return ZoneId.of(tz);
     } catch (ZoneRulesException e) {
-      // Some time-zones (CST, AST, etc) are not known to ZoneId, so fallback to TimeZone here.
-      return TimeZone.getTimeZone(tz).toZoneId();
+      // Some time-zones (CST, AST, etc) are not known to ZoneId.
+      String zoneId = ZoneId.SHORT_IDS.get(tz);
+      if (zoneId == null) {
+        throw e;
+      }
+      return ZoneId.of(zoneId);
     }
   }
 

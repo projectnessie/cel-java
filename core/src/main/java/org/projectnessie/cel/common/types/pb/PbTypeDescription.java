@@ -40,9 +40,8 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
 import com.google.protobuf.Value;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -273,14 +272,22 @@ public final class PbTypeDescription extends Description implements TypeDescript
     return false;
   }
 
-  private static java.time.Duration asJavaDuration(Duration d) {
-    return java.time.Duration.ofSeconds(d.getSeconds(), d.getNanos());
+  // The type adapter returns an error for a message that java.time cannot represent.
+
+  private static Object asJavaDuration(Duration d) {
+    try {
+      return java.time.Duration.ofSeconds(d.getSeconds(), d.getNanos());
+    } catch (ArithmeticException e) {
+      return d;
+    }
   }
 
-  private static ZonedDateTime asJavaTimestamp(Timestamp t) {
-    return ZonedDateTime.of(
-        LocalDateTime.ofEpochSecond(t.getSeconds(), t.getNanos(), ZoneOffset.UTC),
-        TimestampT.ZoneIdZ);
+  private static Object asJavaTimestamp(Timestamp t) {
+    try {
+      return Instant.ofEpochSecond(t.getSeconds(), t.getNanos()).atZone(TimestampT.ZoneIdZ);
+    } catch (ArithmeticException | DateTimeException e) {
+      return t;
+    }
   }
 
   /**

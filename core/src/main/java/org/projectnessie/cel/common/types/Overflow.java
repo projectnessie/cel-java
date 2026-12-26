@@ -19,6 +19,7 @@ import static org.projectnessie.cel.common.types.TimestampT.maxUnixTime;
 import static org.projectnessie.cel.common.types.TimestampT.minUnixTime;
 
 import java.math.BigInteger;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoField;
@@ -235,7 +236,7 @@ public final class Overflow {
   public static ZonedDateTime addTimeDurationChecked(ZonedDateTime x, Duration y) {
     try {
       return checkTimeOverflow(x.plus(y));
-    } catch (ArithmeticException e) {
+    } catch (ArithmeticException | DateTimeException e) {
       throw overflowException;
     }
   }
@@ -265,7 +266,7 @@ public final class Overflow {
   public static ZonedDateTime subtractTimeDurationChecked(ZonedDateTime x, Duration y) {
     try {
       return checkTimeOverflow(x.minus(y));
-    } catch (ArithmeticException e) {
+    } catch (ArithmeticException | DateTimeException e) {
       throw overflowException;
     }
   }
