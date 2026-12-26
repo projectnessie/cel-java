@@ -16,6 +16,7 @@
 package org.projectnessie.cel.common.types.pb;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.BoolT.True;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
@@ -31,6 +32,7 @@ import com.google.protobuf.NullValue;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedEnum;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,7 +41,9 @@ import org.projectnessie.cel.common.types.MapT;
 import org.projectnessie.cel.common.types.ref.FieldGetter;
 import org.projectnessie.cel.common.types.ref.FieldTester;
 import org.projectnessie.cel.common.types.ref.FieldType;
+import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
+import org.projectnessie.cel.test.proto2.AccessorNames;
 
 class GeneratedFieldAccessorTest {
 
@@ -143,6 +147,34 @@ class GeneratedFieldAccessorTest {
           .as(fieldName)
           .isNull();
     }
+  }
+
+  @Test
+  void doesNotBindTheGetterOfAnotherField() {
+    AccessorNames message =
+        AccessorNames.newBuilder().setOneValue(19).setAliasValue(20).setEnabled(false).build();
+    ProtoTypeRegistry registry = ProtoTypeRegistry.newRegistry(AccessorNames.getDefaultInstance());
+    String typeName = message.getDescriptorForType().getFullName();
+    Map<String, Val> expected =
+        Map.of(
+            "one", intOf(0),
+            "one_value", intOf(19),
+            "alias", intOf(0),
+            "alias_value", intOf(20),
+            "enabled", False);
+    for (Message value : List.of(message, DynamicMessage.newBuilder(message).build())) {
+      expected.forEach(
+          (name, fieldValue) -> {
+            Object actual = registry.findFieldType(typeName, name).getFrom.getFrom(value);
+            assertThat(registry.nativeToValue(actual)).as(name).isEqualTo(fieldValue);
+          });
+    }
+
+    // A default value other than false doesn't prevent the use of the getter.
+    Db db = newDb();
+    db.registerMessage(AccessorNames.getDefaultInstance());
+    PbTypeDescription type = db.describeType(typeName);
+    assertThat(GeneratedFieldAccessor.create(type, type.fieldByName("enabled"))).isNotNull();
   }
 
   @Test

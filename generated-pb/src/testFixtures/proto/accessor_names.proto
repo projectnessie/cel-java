@@ -1,0 +1,26 @@
+syntax = "proto2";
+
+package org.projectnessie.cel.test.proto2;
+
+option java_multiple_files = true;
+option java_package = "org.projectnessie.cel.test.proto2";
+
+// The Java class has a getter `getOneValue()` for the field `one_value`. For an
+// enum of proto3, a getter with this name would return the number of `one`.
+message AccessorNames {
+  enum One {
+    ZERO = 0;
+  }
+
+  enum Alias {
+    option allow_alias = true;
+    NONE = 0;
+    NOTHING = 0;
+  }
+
+  optional One one = 1;
+  optional int32 one_value = 2;
+  optional Alias alias = 3;
+  optional int32 alias_value = 4;
+  optional bool enabled = 5 [default = true];
+}
