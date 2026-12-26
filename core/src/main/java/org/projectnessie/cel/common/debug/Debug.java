@@ -47,7 +47,7 @@ public final class Debug {
         byte[] bytes = c.getBytesValue().toByteArray();
         for (byte b : bytes) {
           int i = b & 0xff;
-          if (i >= 32 && i <= 127 && i != 34) {
+          if (i >= 32 && i < 127 && i != '"' && i != '\\') {
             sb.append((char) i);
           } else {
             switch (i) {
@@ -74,6 +74,9 @@ public final class Debug {
                 break;
               case '"':
                 sb.append("\\\"");
+                break;
+              case '\\':
+                sb.append("\\\\");
                 break;
               default:
                 sb.append(String.format("\\x%02x", i));

@@ -71,6 +71,7 @@ import com.google.api.expr.v1alpha1.Expr.Call;
 import com.google.api.expr.v1alpha1.Expr.Ident;
 import com.google.api.expr.v1alpha1.ParsedExpr;
 import com.google.api.expr.v1alpha1.Type;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -265,6 +266,62 @@ public class CELTest {
                   .getVal())
           .isSameAs(True);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "t && u == b'\\\\n'",
+        "t && h.`a-b` == 5",
+        "t && has(h.`a-b`)",
+        "t && [?optional.of(1), 2] == [i]",
+        "t && h.?`a-b`.orValue(1) == i",
+        "t && h[?'x'].orValue(1) == i",
+        "t && (-i).max(i) == i",
+        "t && double(i) < double('Infinity')"
+      })
+  void residualKeepsLiteralsAndNames(String expression) {
+    Env env =
+        newEnv(
+            OptionalLib.optionals(),
+            declarations(
+                Decls.newVar("t", Decls.Bool),
+                Decls.newVar("u", Decls.Bytes),
+                Decls.newVar("i", Decls.Int),
+                Decls.newVar("h", Decls.newMapType(Decls.String, Decls.Int)),
+                Decls.newFunction(
+                    "max",
+                    Decls.newInstanceOverload(
+                        "int_max_int", List.of(Decls.Int, Decls.Int), Decls.Int))));
+    ProgramOption functions =
+        functions(
+            Overload.binary("max", (a, b) -> IntT.intOf(Math.max(a.intValue(), b.intValue()))));
+    Map<String, Object> vars =
+        Map.of(
+            "t",
+            true,
+            "u",
+            "\\n".getBytes(StandardCharsets.UTF_8),
+            "i",
+            1L,
+            "h",
+            Map.of("a-b", 5L));
+
+    AstIssuesTuple compiled = env.compile(expression);
+    assertThat(compiled.hasIssues()).describedAs("%s", compiled.getIssues()).isFalse();
+    Val expected = env.program(compiled.getAst(), functions).eval(vars).getVal();
+    assertThat(expected).isInstanceOf(BoolT.class);
+
+    EvalResult partial =
+        env.program(compiled.getAst(), functions, evalOptions(OptTrackState, OptPartialEval))
+            .eval(
+                partialVars(
+                    vars, attributePattern("u"), attributePattern("i"), attributePattern("h")));
+    assertThat(partial.getVal()).matches(UnknownT::isUnknown);
+    Ast residual = env.residualAst(compiled.getAst(), partial.getEvalDetails());
+    assertThat(env.program(residual, functions).eval(vars).getVal())
+        .describedAs("%s", astToString(residual))
+        .isSameAs(expected);
   }
 
   @ParameterizedTest
