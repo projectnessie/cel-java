@@ -419,6 +419,7 @@ final class Standard {
     idents.add(
         Decls.newFunction(
             Overloads.Matches,
+            Decls.newOverload(Overloads.Matches, asList(Decls.String, Decls.String), Decls.Bool),
             Decls.newInstanceOverload(
                 Overloads.MatchesString, asList(Decls.String, Decls.String), Decls.Bool)));
     idents.add(

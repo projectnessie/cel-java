@@ -249,7 +249,9 @@ public class CELTest {
         "bytes(s) < bytes(t)",
         "'\\uD7FF' < t",
         "t < '\\U00010001'",
-        "s < s + 'a' && t < t + 'a'"
+        "s < s + 'a' && t < t + 'a'",
+        "matches('foobar', 'foo.*') && 'foobar'.matches('foo.*')",
+        "!matches(s, '^a')"
       })
   void stringFunctions(String expression) {
     Env env =
