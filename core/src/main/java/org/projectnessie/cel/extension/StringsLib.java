@@ -19,15 +19,19 @@ import static java.math.RoundingMode.HALF_EVEN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.projectnessie.cel.EnvOption;
 import org.projectnessie.cel.Library;
 import org.projectnessie.cel.ProgramOption;
 import org.projectnessie.cel.checker.Decls;
+import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
+import org.projectnessie.cel.common.types.ref.TypeEnum;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Indexer;
 import org.projectnessie.cel.common.types.traits.Sizer;
@@ -241,6 +245,8 @@ import org.projectnessie.cel.interpreter.functions.Overload;
  * <pre>    {@code 'TacoCÆt Xii'.upperAscii() // returns 'TACOCÆT XII'}</pre>
  */
 public class StringsLib implements Library {
+  /** Largest precision accepted by {@code format}, as in cel-go. */
+  private static final int MAX_FORMAT_PRECISION = 100;
 
   private static final String CHAR_AT = "charAt";
   private static final String INDEX_OF = "indexOf";
@@ -746,6 +752,10 @@ public class StringsLib implements Library {
     }
   }
 
+  private static boolean isAsciiDigit(char ch) {
+    return ch >= '0' && ch <= '9';
+  }
+
   private static String formatPattern(String pattern, Sizer argsSizer, Indexer argsIndexer) {
     int argCount = argsSizer.nativeSize();
     int argIndex = 0;
@@ -767,13 +777,18 @@ public class StringsLib implements Library {
       int precision = -1;
       if (ch == '.') {
         int precisionStart = ++i;
-        while (i < pattern.length() && Character.isDigit(pattern.charAt(i))) {
-          i++;
+        precision = 0;
+        for (; i < pattern.length() && isAsciiDigit(pattern.charAt(i)); i++) {
+          precision = Math.min(precision * 10 + pattern.charAt(i) - '0', MAX_FORMAT_PRECISION + 1);
         }
         if (precisionStart == i || i >= pattern.length()) {
           throw new FormatException("could not parse formatting clause: malformed precision");
         }
-        precision = Integer.parseInt(pattern.substring(precisionStart, i));
+        if (precision > MAX_FORMAT_PRECISION) {
+          throw new FormatException(
+              "could not parse formatting clause: precision exceeds the maximum of %d",
+              MAX_FORMAT_PRECISION);
+        }
         ch = pattern.charAt(i);
       }
       if ("sdboxXfe".indexOf(ch) < 0) {
@@ -845,7 +860,7 @@ public class StringsLib implements Library {
 
   private static String renderBinaryClause(Val value) {
     return switch (value.type().typeEnum()) {
-      case Int -> Long.toBinaryString(value.intValue());
+      case Int -> Long.toString(value.intValue(), 2);
       case Uint -> Long.toUnsignedString(value.intValue(), 2);
       case Bool -> value.booleanValue() ? "1" : "0";
       default ->
@@ -857,7 +872,7 @@ public class StringsLib implements Library {
 
   private static String renderOctalClause(Val value) {
     return switch (value.type().typeEnum()) {
-      case Int -> Long.toOctalString(value.intValue());
+      case Int -> Long.toString(value.intValue(), 8);
       case Uint -> Long.toUnsignedString(value.intValue(), 8);
       default ->
           throw new FormatException(
@@ -869,7 +884,7 @@ public class StringsLib implements Library {
   private static String renderHexClause(Val value, boolean upperCase) {
     String hex =
         switch (value.type().typeEnum()) {
-          case Int -> Long.toHexString(value.intValue());
+          case Int -> Long.toString(value.intValue(), 16);
           case Uint -> Long.toUnsignedString(value.intValue(), 16);
           case String -> bytesToHex(value.value().toString().getBytes(UTF_8));
           case Bytes -> bytesToHex(DefaultTypeAdapter.Instance.valueToNative(value, byte[].class));
@@ -886,11 +901,11 @@ public class StringsLib implements Library {
       case Int:
       case Uint:
       case Double:
-        double d = value.doubleValue();
+        double d = toDouble(value);
         if (Double.isNaN(d) || Double.isInfinite(d)) {
           return renderDouble(d);
         }
-        return BigDecimal.valueOf(d).setScale(precision, HALF_EVEN).toPlainString();
+        return sign(d) + new BigDecimal(Math.abs(d)).setScale(precision, HALF_EVEN).toPlainString();
       default:
         throw new FormatException(
             "error during formatting: fixed-point clause can only be used on doubles, was given %s",
@@ -903,11 +918,18 @@ public class StringsLib implements Library {
       case Int:
       case Uint:
       case Double:
-        double d = value.doubleValue();
+        double d = toDouble(value);
         if (Double.isNaN(d) || Double.isInfinite(d)) {
           return renderDouble(d);
         }
-        return String.format(Locale.ROOT, "%." + precision + "e", d);
+        // String.format rounds the shortest decimal form of a double, not its value. For a
+        // BigDecimal, it writes some exponents with one digit.
+        BigDecimal rounded =
+            new BigDecimal(Math.abs(d)).round(new MathContext(precision + 1, HALF_EVEN));
+        int exponent = d == 0 ? 0 : rounded.precision() - rounded.scale() - 1;
+        return sign(d)
+            + rounded.scaleByPowerOfTen(-exponent).setScale(precision).toPlainString()
+            + String.format(Locale.ROOT, "e%+03d", exponent);
       default:
         throw new FormatException(
             "error during formatting: scientific clause can only be used on doubles, was given %s",
@@ -933,13 +955,15 @@ public class StringsLib implements Library {
     org.projectnessie.cel.common.types.IteratorT iterator =
         ((org.projectnessie.cel.common.types.IterableT) value).iterator();
     Indexer indexer = (Indexer) value;
-    List<String> entries = new ArrayList<>();
+    List<Map.Entry<String, String>> entries = new ArrayList<>();
     while (iterator.hasNext().booleanValue()) {
       Val key = iterator.next();
-      entries.add(renderStringClause(key) + ": " + renderStringClause(indexer.get(key)));
+      entries.add(Map.entry(renderStringClause(key), renderStringClause(indexer.get(key))));
     }
-    Collections.sort(entries);
-    return "{" + String.join(", ", entries) + "}";
+    entries.sort(Map.Entry.comparingByKey());
+    return entries.stream()
+        .map(entry -> entry.getKey() + ": " + entry.getValue())
+        .collect(Collectors.joining(", ", "{", "}"));
   }
 
   private static String renderDouble(double value) {
@@ -952,7 +976,21 @@ public class StringsLib implements Library {
     if (value == Double.NEGATIVE_INFINITY) {
       return "-Infinity";
     }
-    return Double.toString(value);
+    if (value == 0) {
+      return sign(value) + "0";
+    }
+    return new BigDecimal(Double.toString(value)).stripTrailingZeros().toPlainString();
+  }
+
+  /** A minus sign for negative values and for the negative zero. */
+  private static String sign(double value) {
+    return Double.doubleToRawLongBits(value) < 0 ? "-" : "";
+  }
+
+  private static double toDouble(Val value) {
+    return value.type().typeEnum() == TypeEnum.Uint
+        ? value.convertToType(DoubleT.DoubleType).doubleValue()
+        : value.doubleValue();
   }
 
   private static String bytesToHex(byte[] bytes) {

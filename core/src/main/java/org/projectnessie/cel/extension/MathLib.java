@@ -385,7 +385,9 @@ public final class MathLib implements Library {
     if (Double.isNaN(d) || Double.isInfinite(d)) {
       return doubleOf(d);
     }
-    return doubleOf(d < 0 ? Math.ceil(d - 0.5d) : Math.floor(d + 0.5d));
+    // Adding 0.5 first would round twice for some values.
+    double truncated = d < 0 ? Math.ceil(d) : Math.floor(d);
+    return doubleOf(Math.abs(d - truncated) >= 0.5d ? truncated + Math.signum(d) : truncated);
   }
 
   private static Val trunc(Val value) {
@@ -424,7 +426,8 @@ public final class MathLib implements Library {
       return intOf(Long.compare(value.intValue(), 0));
     }
     if (value instanceof DoubleT) {
-      return doubleOf(Double.compare(value.doubleValue(), 0.0d));
+      double d = value.doubleValue();
+      return doubleOf(d == 0 ? 0 : Math.signum(d));
     }
     return noSuchOverload();
   }

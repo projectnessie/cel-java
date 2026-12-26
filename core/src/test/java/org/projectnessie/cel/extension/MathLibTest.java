@@ -24,6 +24,8 @@ import static org.projectnessie.cel.extension.MathLib.math;
 
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.projectnessie.cel.Env;
 import org.projectnessie.cel.Program;
 import org.projectnessie.cel.Program.EvalResult;
@@ -39,6 +41,27 @@ class MathLibTest {
   @Test
   void findsLeastListElement() {
     assertEvaluates("math.least([5.4, 10u, 3u, 1u, 3.5])", uintOf(1));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "math.round(0.49999999999999994), 0.0",
+    "math.round(-0.49999999999999994), -0.0",
+    "math.round(0.5), 1.0",
+    "math.round(-0.5), -1.0",
+    "math.round(2.5), 3.0",
+    "math.round(4503599627370497.0), 4503599627370497.0",
+    "math.round(-9007199254740991.0), -9007199254740991.0",
+    "math.round(1e300), 1e300",
+    "math.sign(-0.0), 0.0",
+    "math.sign(-3.5), -1.0",
+    "math.sign(1e-300), 1.0",
+    "math.sign(-1.0 / 0.0), -1.0",
+    "math.sign(0.0 / 0.0), NaN"
+  })
+  void roundsAndReturnsSigns(String expression, double expected) {
+    // Double.equals tells the zeros apart and finds NaN equal to itself.
+    assertThat(evaluate(expression).getVal().value()).isEqualTo(expected);
   }
 
   @Test
