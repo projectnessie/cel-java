@@ -15,7 +15,6 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.Err.errDurationOutOfRange;
 import static org.projectnessie.cel.common.types.Err.errDurationOverflow;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
@@ -24,6 +23,7 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Value;
@@ -344,8 +344,7 @@ public final class DurationT extends BaseVal
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Duration -> boolOf(d.equals(((DurationT) other).d));
-      case Null -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

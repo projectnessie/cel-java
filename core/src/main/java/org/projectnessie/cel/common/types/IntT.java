@@ -15,7 +15,6 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.DoubleT.doubleOf;
 import static org.projectnessie.cel.common.types.Err.divideByZero;
 import static org.projectnessie.cel.common.types.Err.errIntOverflow;
@@ -31,6 +30,7 @@ import static org.projectnessie.cel.common.types.TimestampT.minUnixTime;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Int32Value;
@@ -216,8 +216,7 @@ public final class IntT extends BaseVal
       case Double -> boolOf(NumericComparison.equalIntDouble(i, other.doubleValue()));
       case Uint -> boolOf(NumericComparison.equalIntUint(i, other.intValue()));
       case Int -> boolOf(NumericComparison.equalInt(i, other.intValue()));
-      case Null, Bool, Bytes, List, Map, Object, String, Type -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

@@ -15,6 +15,7 @@
  */
 package org.projectnessie.cel;
 
+import static java.lang.String.format;
 import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptyMap;
@@ -41,6 +42,7 @@ import static org.projectnessie.cel.EnvOption.homogeneousAggregateLiterals;
 import static org.projectnessie.cel.EnvOption.macros;
 import static org.projectnessie.cel.EnvOption.types;
 import static org.projectnessie.cel.EvalOption.OptExhaustiveEval;
+import static org.projectnessie.cel.EvalOption.OptOptimize;
 import static org.projectnessie.cel.EvalOption.OptPartialEval;
 import static org.projectnessie.cel.EvalOption.OptTrackState;
 import static org.projectnessie.cel.Library.StdLib;
@@ -78,6 +80,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -90,6 +93,7 @@ import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.CELError;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.BoolT;
+import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.IntT;
 import org.projectnessie.cel.common.types.Overloads;
 import org.projectnessie.cel.common.types.StringT;
@@ -100,6 +104,7 @@ import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Container;
 import org.projectnessie.cel.common.types.traits.Mapper;
 import org.projectnessie.cel.common.types.traits.Trait;
+import org.projectnessie.cel.extension.OptionalLib;
 import org.projectnessie.cel.interpreter.Activation.PartialActivation;
 import org.projectnessie.cel.interpreter.AttributeFactory.NamespacedAttribute;
 import org.projectnessie.cel.interpreter.Coster.Cost;
@@ -228,6 +233,51 @@ public class CELTest {
 
     Ast unchecked = env.parse(expression).getAst();
     assertThat(env.program(unchecked).eval(input).getVal()).isSameAs(True);
+  }
+
+  @Test
+  void valuesOfDifferentTypesAreUnequal() {
+    List<String> values =
+        List.of(
+            "null",
+            "true",
+            "1",
+            "2u",
+            "3.0",
+            "'a'",
+            "b'a'",
+            "[1]",
+            "{'a': 1}",
+            "duration('1s')",
+            "timestamp(0)",
+            "type(1)",
+            "optional.none()");
+    Env env = newEnv(OptionalLib.optionals(), declarations(Decls.newVar("u", Decls.Dyn)));
+    for (EvalOption option : List.of(OptTrackState, OptExhaustiveEval, OptOptimize)) {
+      Function<String, Val> eval =
+          expression ->
+              env.program(env.compile(expression).getAst(), evalOptions(OptPartialEval, option))
+                  .eval(partialVars(emptyMap(), attributePattern("u")))
+                  .getVal();
+      for (String left : values) {
+        for (String right : values) {
+          String pair = format("dyn(%s) %%s dyn(%s)", left, right);
+          Val equal = boolOf(left.equals(right));
+          assertThat(eval.apply(format(pair, "=="))).describedAs(pair).isSameAs(equal);
+          assertThat(eval.apply(format(pair, "!="))).describedAs(pair).isNotSameAs(equal);
+          assertThat(eval.apply(format("[dyn(%s)] == [dyn(%s)]", left, right)))
+              .describedAs(pair)
+              .isSameAs(equal);
+          assertThat(eval.apply(format("dyn(%s) in [dyn(%s)]", left, right)))
+              .describedAs(pair)
+              .isSameAs(equal);
+        }
+        assertThat(eval.apply(format("dyn(%s) == u", left))).matches(UnknownT::isUnknown);
+        assertThat(eval.apply(format("u != dyn(%s)", left))).matches(UnknownT::isUnknown);
+        assertThat(eval.apply(format("dyn(%s) == dyn(1 / 0)", left))).matches(Err::isError);
+        assertThat(eval.apply(format("dyn(1 / 0) != dyn(%s)", left))).matches(Err::isError);
+      }
+    }
   }
 
   @ParameterizedTest

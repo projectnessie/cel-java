@@ -28,6 +28,7 @@ import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.TimestampT.timestampOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.StringValue;
@@ -180,8 +181,7 @@ public final class StringT extends BaseVal implements Adder, Comparer, Matcher, 
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case String -> boolOf(s.equals(((StringT) other).s));
-      case Null, Bool, Bytes, Int, Uint, Double, List, Map, Object, Type -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

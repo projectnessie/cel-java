@@ -15,7 +15,6 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.DurationT.durationOf;
 import static org.projectnessie.cel.common.types.Err.errDurationOverflow;
 import static org.projectnessie.cel.common.types.Err.errTimestampOutOfRange;
@@ -29,6 +28,7 @@ import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.IntT.intOf;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.Timestamp;
@@ -392,8 +392,7 @@ public final class TimestampT extends BaseVal implements Adder, Comparer, Receiv
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Timestamp -> boolOf(t.equals(((TimestampT) other).t));
-      case Null -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

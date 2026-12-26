@@ -18,6 +18,7 @@ package org.projectnessie.cel.common.types;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.intOfCompare;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.BoolValue;
@@ -105,8 +106,7 @@ public final class BoolT extends BaseVal implements Comparer, Negater {
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Bool -> Types.boolOf(b == ((BoolT) other).b);
-      case Null, Bytes, Double, Int, List, Map, Object, String, Type, Uint -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

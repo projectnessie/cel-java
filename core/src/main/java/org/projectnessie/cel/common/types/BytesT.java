@@ -15,13 +15,13 @@
  */
 package org.projectnessie.cel.common.types;
 
-import static org.projectnessie.cel.common.types.BoolT.False;
 import static org.projectnessie.cel.common.types.Err.newErr;
 import static org.projectnessie.cel.common.types.Err.newTypeConversionError;
 import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.intOfCompare;
 import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
+import static org.projectnessie.cel.common.types.Util.unequal;
 
 import com.google.api.expr.v1alpha1.Constant;
 import com.google.protobuf.Any;
@@ -165,8 +165,7 @@ public final class BytesT extends BaseVal implements Adder, Comparer, Sizer {
   public Val equal(Val other) {
     return switch (other.type().typeEnum()) {
       case Bytes -> boolOf(Arrays.equals(b, ((BytesT) other).b));
-      case Null, Bool, Double, Int, List, Map, Object, String, Type, Uint -> False;
-      default -> noSuchOverload(this, "equal", other);
+      default -> unequal(other);
     };
   }
 

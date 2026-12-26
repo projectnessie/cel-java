@@ -15,6 +15,8 @@
  */
 package org.projectnessie.cel.common.types;
 
+import static org.projectnessie.cel.common.types.BoolT.False;
+
 import org.projectnessie.cel.common.types.ref.Val;
 
 public final class Util {
@@ -25,6 +27,14 @@ public final class Util {
       case Unknown, Err -> true;
       default -> false;
     };
+  }
+
+  /**
+   * Returns the result of an equality test between values of types that can never be equal: {@code
+   * false}, or the other value if that is an error or unknown.
+   */
+  static Val unequal(Val other) {
+    return isUnknownOrError(other) ? other : False;
   }
 
   /**
