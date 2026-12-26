@@ -19,8 +19,10 @@ INCLUDE "cel-lexer.ccc"
 Start : Expr! <EOF>! ;
 
 Expr :
+  { enterExpr(); }
   ConditionalOr
   [<QUESTIONMARK> ConditionalOr <COLON> Expr]
+  { leaveExpr(); }
   ;
 
 ConditionalOr :
@@ -65,15 +67,15 @@ Primary :
   ;
 
 ExprList :
-  Expr (<COMMA> Expr =>||)*!
+  Expr (<COMMA> =>|+1 Expr)*!
   ;
 
 ListInitializerList :
-  [<QUESTIONMARK>] Expr (<COMMA> [<QUESTIONMARK>] Expr =>||)*!
+  [<QUESTIONMARK>] Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Expr)*!
   ;
 
 FieldInitializerList :
-  [<QUESTIONMARK>] Field <COLON> Expr (<COMMA> [<QUESTIONMARK>] Field <COLON> Expr =>||)*!
+  [<QUESTIONMARK>] Field <COLON> Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Field <COLON> Expr)*!
   ;
 
 Field :
@@ -82,7 +84,7 @@ Field :
   ;
 
 MapInitializerList :
-  [<QUESTIONMARK>] Expr <COLON> Expr (<COMMA> [<QUESTIONMARK>] Expr <COLON> Expr =>||)*!
+  [<QUESTIONMARK>] Expr <COLON> Expr (<COMMA> =>|+1 [<QUESTIONMARK>] Expr <COLON> Expr)*!
   ;
 
 ConstantLiteral :

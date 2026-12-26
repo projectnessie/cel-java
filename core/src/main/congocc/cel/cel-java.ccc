@@ -23,6 +23,24 @@ INCLUDE "cel.ccc"
 
 INJECT PARSER_CLASS :
 {
+  private int maxDepth = Integer.MAX_VALUE;
+  private int depth;
+
+  void setMaxDepth(int maxDepth) {
+    this.maxDepth = maxDepth;
+  }
+
+  /** Limits the nesting of expressions, because this parser and its lookahead are recursive. */
+  private void enterExpr() {
+    if (++depth > maxDepth) {
+      throw Parser.recursionLimitExceeded(maxDepth);
+    }
+  }
+
+  private void leaveExpr() {
+    depth--;
+  }
+
   private boolean nextTokenStartsExpression() {
     TokenType type = getToken(1).getType();
     return switch (type) {

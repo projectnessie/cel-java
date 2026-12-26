@@ -124,6 +124,7 @@ public final class Parser {
           options.getExpressionSizeCodePointLimit());
     } else {
       CelGrammarParser parser = new CelGrammarParser(source.description(), source.content());
+      parser.setMaxDepth(options.getMaxRecursionDepth());
       try {
         parser.Start();
         expr = new AstBuilder(helper, errors).exprVisit(firstExpressionNode(parser.rootNode()));
@@ -187,6 +188,10 @@ public final class Parser {
     }
   }
 
+  static RecursionError recursionLimitExceeded(int limit) {
+    return new RecursionError(String.format("expression recursion limit exceeded: %d", limit));
+  }
+
   static final class RecursionError extends RuntimeException {
     RecursionError(String message) {
       super(message);
@@ -196,7 +201,12 @@ public final class Parser {
   final class AstBuilder implements CelExprBuilder {
     private final Helper helper;
     private final Errors errors;
+
+    /** Number of the calls of {@link #exprVisit(Node)} that are in progress. */
     private int depth;
+
+    /** Height of the highest operand of the current node that was visited so far. */
+    private int height;
 
     AstBuilder(Helper helper, Errors errors) {
       this.helper = helper;
@@ -207,16 +217,29 @@ public final class Parser {
       if (node == null) {
         return reportError(Location.NoLocation, "unknown parse element encountered: <<nil>>");
       }
-      if (depth >= options.getMaxRecursionDepth()) {
-        throw new RecursionError(
-            String.format(
-                "expression recursion limit exceeded: %d", options.getMaxRecursionDepth()));
-      }
+      int siblingsHeight = height;
+      height = 0;
       depth++;
-      try {
-        return doExprVisit(node);
-      } finally {
-        depth--;
+      checkDepth();
+      Expr expr = doExprVisit(node);
+      depth--;
+      height = Math.max(siblingsHeight, height + 1);
+      return expr;
+    }
+
+    /**
+     * Must be called for each operator after the first one of a chain like {@code a + b + c} or
+     * {@code a.b.c}. The syntax tree of a chain is flat, but its expression is not, because the
+     * result of an operator is an operand of the next one.
+     */
+    private void nextInChain() {
+      height++;
+      checkDepth();
+    }
+
+    private void checkDepth() {
+      if (depth + height > options.getMaxRecursionDepth()) {
+        throw recursionLimitExceeded(options.getMaxRecursionDepth());
       }
     }
 
@@ -276,6 +299,9 @@ public final class Parser {
         Operator op = Operator.find(tokenText(opNode));
         if (op == null) {
           return reportError(opNode, "operator not found");
+        }
+        if (i > 1) {
+          nextInChain();
         }
         long opID = helper.id(opNode);
         Expr rhs = exprVisit(children.get(i + 1));
@@ -377,6 +403,9 @@ public final class Parser {
       Expr operand = exprVisit(children.get(0));
       int i = 1;
       while (i < children.size()) {
+        if (i > 1) {
+          nextInChain();
+        }
         Node op = children.get(i++);
         if (isToken(op, DOT)) {
           if (i >= children.size()) {
