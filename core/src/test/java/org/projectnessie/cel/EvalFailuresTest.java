@@ -31,6 +31,7 @@ import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.UnknownT;
 import org.projectnessie.cel.common.types.ref.Val;
+import org.projectnessie.cel.extension.OptionalLib;
 import org.projectnessie.cel.interpreter.Activation;
 import org.projectnessie.cel.interpreter.AttributePattern;
 import org.projectnessie.cel.interpreter.functions.Overload;
@@ -40,6 +41,7 @@ class EvalFailuresTest {
 
   private static final Env ENV =
       Env.newEnv(
+          OptionalLib.optionals(),
           EnvOption.types(TestAllTypes.getDefaultInstance()),
           EnvOption.declarations(
               Decls.newVar("b", Decls.Bool),
@@ -49,6 +51,9 @@ class EvalFailuresTest {
               Decls.newVar("isNull", message()),
               Decls.newVar("m", message()),
               Decls.newVar("messages", Decls.newListType(message())),
+              Decls.newVar("unknown", message()),
+              Decls.newVar("error", message()),
+              Decls.newVar("unsupported", Decls.newMapType(Decls.String, Decls.Dyn)),
               Decls.newVar("t", Decls.newTypeType(Decls.Int)),
               Decls.newVar("types", Decls.newListType(Decls.newTypeType(Decls.Int))),
               Decls.newFunction(
@@ -165,6 +170,43 @@ class EvalFailuresTest {
     assertThat(evalInAllModes(expression)).describedAs(expression).allMatch(val -> val == True);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "unknown.single_string",
+        "unknown.single_int64 == 1",
+        "unknown.repeated_int64",
+        "unknown.standalone_message.bb",
+        "has(unknown.single_string)"
+      })
+  void fieldOfUnknown(String expression) {
+    assertThat(evalInAllModes(expression)).allMatch(val -> val.equals(UnknownT.unknownOf(77)));
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "error.single_string; not available",
+        "error.repeated_int64; not available",
+        // An optional does not contain an error.
+        "unsupported[?'a']; unsupported conversion from 'class java.lang.Object' to value",
+        "unsupported.?a.hasValue(); unsupported conversion from 'class java.lang.Object' to value",
+        // A large index is not an int.
+        "[1, 2][dyn(1e300)]; index '1.0E300' out of range in list of size '2'",
+        "[1, 2][dyn(-1e300)]; index '-1.0E300' out of range in list of size '2'",
+        "[1, 2][dyn(double('Infinity'))]; index 'Infinity' out of range in list of size '2'",
+        "[1, 2][dyn(2.0)]; index '2.0' out of range in list of size '2'",
+        "[1, 2][dyn(1.5)]; invalid_argument",
+        "[1, 2][dyn(double('NaN'))]; invalid_argument",
+        "[1, 2][dyn(18446744073709551615u)]; index '18446744073709551615' out of range"
+      })
+  void errorOfAccess(String expression, String message) {
+    assertThat(evalInAllModes(expression))
+        .allMatch(Err::isError)
+        .allSatisfy(val -> assertThat(val.toString()).contains(message));
+  }
+
   private static List<Val> evalInAllModes(String expression) {
     List<Val> results = new ArrayList<>();
     for (ProgramOption[] options : MODES) {
@@ -180,6 +222,9 @@ class EvalFailuresTest {
     variables.put("isNull", null);
     variables.put("m", TestAllTypes.getDefaultInstance());
     variables.put("messages", List.of());
+    variables.put("unknown", UnknownT.unknownOf(77));
+    variables.put("error", Err.newErr("not available"));
+    variables.put("unsupported", Map.of("a", new Object()));
     variables.put("t", org.projectnessie.cel.common.types.IntT.IntType);
     variables.put(
         "types",

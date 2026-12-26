@@ -357,6 +357,10 @@ public abstract class ListT extends BaseVal implements Lister {
           if (Math.rint(od) != od) {
             throw new InvalidIndexException(newErr("invalid_argument"));
           }
+          if (od < 0 || od >= size) {
+            // A large double cannot be converted to an int.
+            throw indexOutOfRange(index, size);
+          }
           break;
         default:
           throw new InvalidIndexException(
@@ -364,12 +368,18 @@ public abstract class ListT extends BaseVal implements Lister {
       }
       long longIndex = index.intValue();
       if (longIndex < 0 || longIndex >= size) {
-        // Note: the conformance tests assert on 'invalid_argument'
-        throw new InvalidIndexException(
-            newErr(
-                "invalid_argument: index '%d' out of range in list of size '%d'", longIndex, size));
+        throw indexOutOfRange(index, size);
       }
       return (int) longIndex;
+    }
+
+    private static InvalidIndexException indexOutOfRange(Val index, int size) {
+      // Note: the conformance tests assert on 'invalid_argument'
+      return new InvalidIndexException(
+          newErr(
+              "invalid_argument: index '%s' out of range in list of size '%d'",
+              index instanceof UintT ? Long.toUnsignedString(index.intValue()) : index.value(),
+              size));
     }
 
     private final class ArrayListIteratorT extends BaseIteratorT {

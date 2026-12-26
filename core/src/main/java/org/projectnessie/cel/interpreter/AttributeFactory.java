@@ -33,6 +33,7 @@ import static org.projectnessie.cel.common.types.StringT.stringOf;
 import static org.projectnessie.cel.common.types.Types.boolOf;
 import static org.projectnessie.cel.common.types.UintT.uintOf;
 import static org.projectnessie.cel.common.types.UnknownT.isUnknown;
+import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 import static org.projectnessie.cel.interpreter.AttributeFactory.newQualifierStatic;
 import static org.projectnessie.cel.interpreter.AttributeFactory.refResolve;
 import static org.projectnessie.cel.interpreter.Coster.costOf;
@@ -1394,8 +1395,11 @@ record FieldQualifier(long id, String name, FieldType fieldType, TypeAdapter ada
   /** Qualify implements the Qualifier interface method. */
   @Override
   public Object qualify(Activation vars, Object obj) {
-    if (obj instanceof Val) {
-      obj = ((Val) obj).value();
+    if (obj instanceof Val value) {
+      if (isUnknownOrError(value)) {
+        return value;
+      }
+      obj = value.value();
     }
     return fieldType.getFrom.getFrom(obj);
   }

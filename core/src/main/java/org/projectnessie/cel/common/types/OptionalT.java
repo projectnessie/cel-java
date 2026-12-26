@@ -23,6 +23,7 @@ import static org.projectnessie.cel.common.types.Err.noSuchOverload;
 import static org.projectnessie.cel.common.types.IntT.IntZero;
 import static org.projectnessie.cel.common.types.TypeT.TypeType;
 import static org.projectnessie.cel.common.types.TypeT.newObjectTypeValue;
+import static org.projectnessie.cel.common.types.Util.isUnknownOrError;
 
 import com.google.protobuf.Message;
 import java.time.Duration;
@@ -222,14 +223,17 @@ public final class OptionalT extends BaseVal implements FieldTester, Indexer, Re
     }
     if (operand instanceof Mapper mapper) {
       Val value = mapper.find(index);
-      return value == null ? none() : of(value);
+      if (value == null) {
+        return none();
+      }
+      return isUnknownOrError(value) ? value : of(value);
     }
     if (operand instanceof Indexer indexer) {
       Val value = indexer.get(index);
       if (isMissingAccess(value)) {
         return none();
       }
-      return value instanceof Err ? value : of(value);
+      return isUnknownOrError(value) ? value : of(value);
     }
     return noSuchOverload(operand, "optional access", index);
   }
