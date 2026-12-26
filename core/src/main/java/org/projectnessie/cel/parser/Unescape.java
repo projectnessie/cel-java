@@ -81,13 +81,9 @@ public final class Unescape {
       return wrapBlindly(value);
     }
 
-    CharsetEncoder enc = null;
-    CharBuffer cb = null;
-    char[] encBuf = new char[2];
-    if (!isBytes) {
-      cb = CharBuffer.wrap(encBuf);
-      enc = encoderThreadLocal.get().reset().onMalformedInput(REPORT).onUnmappableCharacter(REPORT);
-    }
+    CharBuffer cb = CharBuffer.wrap(new char[2]);
+    CharsetEncoder enc =
+        encoderThreadLocal.get().reset().onMalformedInput(REPORT).onUnmappableCharacter(REPORT);
 
     // Otherwise the string contains escape characters.
     ByteBuffer buf = ByteBuffer.allocate(value.length() * 4);
@@ -214,14 +210,10 @@ public final class Unescape {
         }
       } else {
         // not an escape sequence
-        if (!isBytes) {
-          int codePoint = value.codePointAt(i);
-          encodeCodePoint(buf, codePoint, cb, enc);
-          if (Character.charCount(codePoint) == 2) {
-            i++;
-          }
-        } else {
-          buf.put((byte) c);
+        int codePoint = value.codePointAt(i);
+        encodeCodePoint(buf, codePoint, cb, enc);
+        if (Character.charCount(codePoint) == 2) {
+          i++;
         }
       }
     }
@@ -242,6 +234,9 @@ public final class Unescape {
   }
 
   private static void encodeCodePoint(ByteBuffer buf, int v, CharBuffer cb, CharsetEncoder enc) {
+    if (v >= Character.MIN_SURROGATE && v <= Character.MAX_SURROGATE) {
+      throw new IllegalArgumentException("unable to unescape string, found a surrogate code point");
+    }
     int n = Character.toChars(v, cb.array(), 0);
     cb.clear();
     cb.position(0).limit(n);

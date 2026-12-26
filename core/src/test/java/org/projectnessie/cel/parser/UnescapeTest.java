@@ -20,10 +20,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.projectnessie.cel.parser.Unescape.toUtf8;
 import static org.projectnessie.cel.parser.Unescape.unescape;
 
+import com.google.protobuf.ByteString;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class UnescapeTest {
 
@@ -152,6 +155,39 @@ class UnescapeTest {
   void unescapeBytesUnicodeEscape() {
     assertThatThrownBy(() -> unescape("\"\\u00ff\"", true))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void unescapeBytesUnicodeNextToEscapes() {
+    byte[] bs = bytes(unescape("\"ÿ\\x00\\377€😀\"", true));
+    assertThat(bs)
+        .isEqualTo(
+            ByteString.copyFromUtf8("ÿ\0")
+                .concat(ByteString.copyFrom(new byte[] {(byte) 0xff}))
+                .concat(ByteString.copyFromUtf8("€😀"))
+                .toByteArray());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "abc\\uD800def",
+        "\\uDFFF",
+        // A valid surrogate pair is an error, too.
+        "\\uD83D\\uDE03",
+        "\\U0000D800",
+        "\\U00110000",
+        "\\UFFFFFFFF"
+      })
+  void unescapeInvalidCodePoints(String content) {
+    assertThatThrownBy(() -> unescape("'" + content + "'", false))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void unescapeCodePointsNextToSurrogates() {
+    assertThat(utf8(unescape("'\\uD7FF\\uE000\\U0010FFFF'", false)))
+        .isEqualTo("\uD7FF\uE000\uDBFF\uDFFF");
   }
 
   @Test
