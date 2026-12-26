@@ -442,8 +442,8 @@ public final class ProtoTypeRegistry
       if (value instanceof Lister list) {
         int size = list.nativeSize();
         List<Object> converted = new ArrayList<>(size);
-        for (int i = 0; i < size; i++) {
-          converted.add(toUint32FieldValue(list.nativeGetAt(i)));
+        for (IteratorT it = list.iterator(); it.hasNext() == True; ) {
+          converted.add(toUint32FieldValue(it.next()));
         }
         return converted;
       }
@@ -455,8 +455,8 @@ public final class ProtoTypeRegistry
     Class<?> elementType = messageNativeType(fieldDesc);
     int size = value.nativeSize();
     List<Object> converted = new ArrayList<>(size);
-    for (int i = 0; i < size; i++) {
-      Val element = value.nativeGetAt(i);
+    for (IteratorT it = value.iterator(); it.hasNext() == True; ) {
+      Val element = it.next();
       if (element == NullT.NullValue && isNullPrunedMessageField(fieldDesc)) {
         continue;
       }

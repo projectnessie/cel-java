@@ -35,7 +35,9 @@ import com.google.protobuf.ListValue;
 import com.google.protobuf.Value;
 import java.lang.reflect.Array;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
+import java.util.RandomAccess;
 import org.projectnessie.cel.common.ULong;
 import org.projectnessie.cel.common.operators.Operator;
 import org.projectnessie.cel.common.types.ref.BaseVal;
@@ -129,11 +131,13 @@ public abstract class ListT extends BaseVal implements Lister {
       // Concatenation is CEL evaluation; outbound conversion belongs to result export.
       int otherSize = other.nativeSize();
       Val[] values = new Val[thisSize + otherSize];
+      BaseListT left = forOnePass();
+      Lister right = forOnePass(other);
       for (int i = 0; i < thisSize; i++) {
-        values[i] = getUnchecked(i);
+        values[i] = left.getUnchecked(i);
       }
       for (int i = 0; i < otherSize; i++) {
-        values[thisSize + i] = elementAt(other, i);
+        values[thisSize + i] = elementAt(right, i);
       }
       return new ValListT(adapter, values, true);
     }
@@ -192,8 +196,9 @@ public abstract class ListT extends BaseVal implements Lister {
     private ListValue toPbListValue(TypeAdapter adapter) {
       ListValue.Builder list = ListValue.newBuilder();
       int s = nativeSize();
+      BaseListT values = forOnePass();
       for (int i = 0; i < s; i++) {
-        Val v = getUnchecked(i);
+        Val v = values.getUnchecked(i);
         Value e = adapter.valueToNative(v, Value.class);
         list.addValues(e);
       }
@@ -214,8 +219,9 @@ public abstract class ListT extends BaseVal implements Lister {
       }
       Object array = Array.newInstance(compType, s);
 
+      BaseListT values = forOnePass();
       for (int i = 0; i < s; i++) {
-        Val v = getUnchecked(i);
+        Val v = values.getUnchecked(i);
         Object e = adapter.valueToNative(v, compType);
         Array.set(array, i, e);
       }
@@ -233,10 +239,22 @@ public abstract class ListT extends BaseVal implements Lister {
 
     @Override
     public IteratorT iterator() {
-      return new ArrayListIteratorT(nativeSize());
+      return forOnePass().new ArrayListIteratorT(nativeSize());
     }
 
     abstract Val getUnchecked(int index);
+
+    /**
+     * Returns the list to use for one pass that reads every index at most once and in ascending
+     * order.
+     */
+    BaseListT forOnePass() {
+      return this;
+    }
+
+    static Lister forOnePass(Lister list) {
+      return list instanceof BaseListT baseList ? baseList.forOnePass() : list;
+    }
 
     static Val elementAt(Lister list, int index) {
       return list instanceof BaseListT baseList
@@ -263,12 +281,14 @@ public abstract class ListT extends BaseVal implements Lister {
       if (currentSize != o.nativeSize()) {
         return False;
       }
+      BaseListT left = forOnePass();
+      Lister right = forOnePass(o);
       for (int i = 0; i < currentSize; i++) {
-        Val e1 = getUnchecked(i);
+        Val e1 = left.getUnchecked(i);
         if (isError(e1)) {
           return e1;
         }
-        Val e2 = elementAt(o, i);
+        Val e2 = elementAt(right, i);
         if (isError(e2)) {
           return e2;
         }
@@ -288,8 +308,9 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     public Val contains(Val value) {
       int currentSize = nativeSize();
+      BaseListT values = forOnePass();
       for (int i = 0; i < currentSize; i++) {
-        Val elem = getUnchecked(i);
+        Val elem = values.getUnchecked(i);
         if (value.equal(elem) == True) {
           return True;
         }
@@ -319,8 +340,9 @@ public abstract class ListT extends BaseVal implements Lister {
     public int hashCode() {
       int result = 1;
       int currentSize = nativeSize();
+      BaseListT values = forOnePass();
       for (int i = 0; i < currentSize; i++) {
-        result = 31 * result + getUnchecked(i).hashCode();
+        result = 31 * result + values.getUnchecked(i).hashCode();
       }
       return result;
     }
@@ -442,8 +464,8 @@ public abstract class ListT extends BaseVal implements Lister {
     }
   }
 
-  static final class ListBackedListT extends BaseListT {
-    private final List<?> list;
+  static class ListBackedListT extends BaseListT {
+    final List<?> list;
 
     ListBackedListT(TypeAdapter adapter, List<?> list) {
       super(adapter);
@@ -483,6 +505,31 @@ public abstract class ListT extends BaseVal implements Lister {
     @Override
     Val getUnchecked(int index) {
       return adapter.nativeToValue(list.get(index));
+    }
+
+    @Override
+    BaseListT forOnePass() {
+      return list instanceof RandomAccess ? this : new IteratedListT(adapter, list);
+    }
+  }
+
+  /** Reads a list without random access with its iterator, because each index would be a search. */
+  private static final class IteratedListT extends ListBackedListT {
+    private final Iterator<?> elements;
+
+    IteratedListT(TypeAdapter adapter, List<?> list) {
+      super(adapter, list);
+      this.elements = list.iterator();
+    }
+
+    @Override
+    Val getUnchecked(int index) {
+      return adapter.nativeToValue(elements.next());
+    }
+
+    @Override
+    BaseListT forOnePass() {
+      return this;
     }
   }
 
@@ -534,8 +581,9 @@ public abstract class ListT extends BaseVal implements Lister {
       } else {
         int otherSize = otherLister.nativeSize();
         Val[] newArray = Arrays.copyOf(array, array.length + otherSize);
+        Lister right = forOnePass(otherLister);
         for (int i = 0; i < otherSize; i++) {
-          newArray[array.length + i] = elementAt(otherLister, i);
+          newArray[array.length + i] = elementAt(right, i);
         }
         return new ValListT(adapter, newArray, preserveUnsigned);
       }
@@ -586,8 +634,9 @@ public abstract class ListT extends BaseVal implements Lister {
       for (int i = 0; i < thisSize; i++) {
         newArray[i] = getUnchecked(i);
       }
+      Lister right = forOnePass(otherLister);
       for (int i = 0; i < otherSize; i++) {
-        newArray[thisSize + i] = elementAt(otherLister, i);
+        newArray[thisSize + i] = elementAt(right, i);
       }
       return new ValListT(adapter, newArray);
     }

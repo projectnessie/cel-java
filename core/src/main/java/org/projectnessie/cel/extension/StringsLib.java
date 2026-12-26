@@ -28,6 +28,8 @@ import org.projectnessie.cel.ProgramOption;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.Err;
+import org.projectnessie.cel.common.types.IterableT;
+import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.pb.DefaultTypeAdapter;
 import org.projectnessie.cel.common.types.ref.TypeEnum;
@@ -944,22 +946,19 @@ public class StringsLib implements Library {
   }
 
   private static String renderList(Val value) {
-    Sizer sizer = (Sizer) value;
-    Indexer indexer = (Indexer) value;
-    int size = sizer.nativeSize();
+    IteratorT iterator = ((IterableT) value).iterator();
     StringBuilder out = new StringBuilder("[");
-    for (int i = 0; i < size; i++) {
-      if (i > 0) {
-        out.append(", ");
-      }
-      out.append(renderStringClause(indexer.nativeGetAt(i)));
+    String separator = "";
+    while (iterator.hasNext().booleanValue()) {
+      out.append(separator);
+      separator = ", ";
+      out.append(renderStringClause(iterator.next()));
     }
     return out.append(']').toString();
   }
 
   private static String renderMap(Val value) {
-    org.projectnessie.cel.common.types.IteratorT iterator =
-        ((org.projectnessie.cel.common.types.IterableT) value).iterator();
+    IteratorT iterator = ((IterableT) value).iterator();
     Indexer indexer = (Indexer) value;
     List<Map.Entry<String, String>> entries = new ArrayList<>();
     while (iterator.hasNext().booleanValue()) {

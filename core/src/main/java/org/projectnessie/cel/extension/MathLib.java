@@ -33,6 +33,7 @@ import org.projectnessie.cel.ProgramOption;
 import org.projectnessie.cel.checker.Decls;
 import org.projectnessie.cel.common.types.DoubleT;
 import org.projectnessie.cel.common.types.IntT;
+import org.projectnessie.cel.common.types.IteratorT;
 import org.projectnessie.cel.common.types.UintT;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.common.types.traits.Lister;
@@ -327,8 +328,8 @@ public final class MathLib implements Library {
     if (values.length == 1 && values[0] instanceof Lister list) {
       int size = list.nativeSize();
       List<Val> elements = new ArrayList<>(size);
-      for (int i = 0; i < size; i++) {
-        elements.add(list.nativeGetAt(i));
+      for (IteratorT it = list.iterator(); it.hasNext() == True; ) {
+        elements.add(it.next());
       }
       return elements;
     }
